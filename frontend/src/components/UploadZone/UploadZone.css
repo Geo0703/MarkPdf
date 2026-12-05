@@ -1,0 +1,75 @@
+/* Bloco da área de upload drag-and-drop (Metodologia BEM) */
+.upload-zone {
+  background-color: var(--cor-superficie);
+  border: 2px dashed var(--cor-borda-tracejada);
+  border-radius: var(--raio-grande);
+  padding: 2.5rem 1.5rem;
+  text-align: center;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+  box-shadow: var(--sombra-card);
+}
+
+/* Modificador ativado quando o usuário arrasta um arquivo sobre a caixa */
+.upload-zone--arrastando {
+  border-color: var(--cor-primaria);
+  background-color: #eff6ff;
+}
+
+/* Modificador durante o envio/conversão do PDF */
+.upload-zone--carregando {
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+.upload-zone__input {
+  display: none;
+}
+
+.upload-zone__botao {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  background-color: var(--cor-primaria);
+  color: #ffffff;
+  border: none;
+  border-radius: var(--raio-medio);
+  padding: 0.875rem 2.25rem;
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background-color 0.2s ease, transform 0.1s ease;
+}
+
+.upload-zone__botao:hover {
+  background-color: var(--cor-primaria-hover);
+}
+
+.upload-zone__botao:active {
+  transform: scale(0.98);
+}
+
+.upload-zone__dica {
+  margin-top: 0.875rem;
+  font-size: 0.875rem;
+  color: var(--cor-texto-secundario);
+}
+
+.upload-zone__erro {
+  margin-top: 0.75rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--cor-erro-texto);
+}
+
+/* Ajuste responsivo para telas de celular */
+@media (max-width: 640px) {
+  .upload-zone {
+    padding: 1.75rem 1rem;
+  }
+
+  .upload-zone__botao {
+    width: 100%;
+  }
+}
