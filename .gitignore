@@ -1,0 +1,14 @@
+# Dependências e builds
+node_modules/
+dist/
+*.local
+
+# Variáveis de ambiente locais
+.env
+.env.local
+
+# Logs e arquivos de sistema
+*.log
+.DS_Store
+Thumbs.db
+auto-gitflow.sh
