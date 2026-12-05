@@ -1,0 +1,19 @@
+/* Bloco principal da Tela 1 — Upload e Recentes (Metodologia BEM) */
+.home-upload {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.home-upload__conteudo {
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 3rem;
+}
+
+@media (max-width: 640px) {
+  .home-upload__conteudo {
+    padding: 1.25rem 1rem 2rem;
+  }
+}
