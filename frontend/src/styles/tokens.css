@@ -1,0 +1,52 @@
+/**
+ * Tokens globais de design do MarkPDF.
+ * Centraliza cores, espaçamentos, raios e tipografia para manter
+ * consistência visual entre todos os blocos da metodologia BEM.
+ */
+:root {
+  /* Cores principais (alinhadas ao protótipo de alta fidelidade) */
+  --cor-primaria: #2563eb;
+  --cor-primaria-hover: #1d4ed8;
+  --cor-fundo-pagina: #f1f5f9;
+  --cor-superficie: #ffffff;
+  --cor-borda: #e2e8f0;
+  --cor-borda-tracejada: #94a3b8;
+
+  /* Tipografia */
+  --cor-texto-principal: #0f172a;
+  --cor-texto-secundario: #475569;
+  --fonte-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --fonte-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Selos de status (Texto, OCR e API Pronta) */
+  --cor-sucesso-fundo: #dcfce7;
+  --cor-sucesso-texto: #15803d;
+  --cor-info-fundo: #dbeafe;
+  --cor-info-texto: #1d4ed8;
+  --cor-alerta-fundo: #fef3c7;
+  --cor-alerta-texto: #b45309;
+  --cor-erro-texto: #dc2626;
+
+  /* Raios e sombras */
+  --raio-pequeno: 6px;
+  --raio-medio: 10px;
+  --raio-grande: 14px;
+  --sombra-card: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+/* Reset enxuto para consistência entre desktop e mobile */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--fonte-sans);
+  background-color: var(--cor-fundo-pagina);
+  color: var(--cor-texto-principal);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
