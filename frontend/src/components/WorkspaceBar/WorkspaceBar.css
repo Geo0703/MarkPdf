@@ -1,0 +1,94 @@
+/* Bloco da barra superior do Workspace (Metodologia BEM) */
+.workspace-bar {
+  background-color: var(--cor-superficie);
+  border-bottom: 1px solid var(--cor-borda);
+  padding: 0.75rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.workspace-bar__esquerda {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  min-width: 0;
+}
+
+.workspace-bar__voltar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  background: transparent;
+  border: none;
+  color: var(--cor-texto-secundario);
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0.35rem 0.5rem;
+  border-radius: var(--raio-pequeno);
+}
+
+.workspace-bar__voltar:hover {
+  background-color: var(--cor-fundo-pagina);
+  color: var(--cor-texto-principal);
+}
+
+.workspace-bar__arquivo {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--cor-texto-principal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-bar__direita {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+}
+
+.workspace-bar__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.82rem;
+  color: var(--cor-texto-secundario);
+}
+
+.workspace-bar__ponto {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: #22c55e;
+}
+
+.workspace-bar__ponto--salvando {
+  background-color: #f59e0b;
+}
+
+.workspace-bar__ocr {
+  background-color: var(--cor-fundo-pagina);
+  border: 1px solid var(--cor-borda);
+  border-radius: var(--raio-pequeno);
+  padding: 0.45rem 0.875rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--cor-texto-principal);
+  cursor: pointer;
+}
+
+.workspace-bar__ocr:hover:not(:disabled) {
+  background-color: #e2e8f0;
+}
+
+.workspace-bar__ocr:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

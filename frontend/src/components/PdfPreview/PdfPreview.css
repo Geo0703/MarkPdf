@@ -1,0 +1,136 @@
+/* Bloco do painel direito (.PDF — Preview em tempo real) em metodologia BEM */
+.pdf-preview {
+  display: flex;
+  flex-direction: column;
+  background-color: #e2e8f0;
+  border: 1px solid var(--cor-borda);
+  border-radius: var(--raio-medio);
+  overflow: hidden;
+  min-height: 0;
+  height: 100%;
+}
+
+.pdf-preview__cabecalho {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.625rem 1rem;
+  border-bottom: 1px solid var(--cor-borda);
+  background-color: #f8fafc;
+}
+
+.pdf-preview__titulo {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--cor-texto-principal);
+}
+
+.pdf-preview__zoom {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.pdf-preview__zoom-btn {
+  background: transparent;
+  border: 1px solid var(--cor-borda);
+  border-radius: var(--raio-pequeno);
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--cor-texto-principal);
+}
+
+.pdf-preview__zoom-valor {
+  font-size: 0.78rem;
+  color: var(--cor-texto-secundario);
+  min-width: 40px;
+  text-align: center;
+}
+
+.pdf-preview__viewport {
+  flex: 1;
+  overflow: auto;
+  padding: 1.5rem;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+/* Folha A4 simulando a saída gerada pelo WeasyPrint */
+.pdf-preview__folha {
+  width: 100%;
+  max-width: 720px;
+  min-height: 840px;
+  background-color: #ffffff;
+  padding: 2.25rem 2.5rem;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
+  transform-origin: top center;
+  color: #1e293b;
+  font-size: 0.92rem;
+  line-height: 1.65;
+}
+
+.pdf-preview__folha h1 {
+  font-size: 1.5rem;
+  margin-bottom: 0.85rem;
+  color: #0f172a;
+}
+
+.pdf-preview__folha h2 {
+  font-size: 1.15rem;
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+  color: #0f172a;
+}
+
+.pdf-preview__folha p,
+.pdf-preview__folha ul,
+.pdf-preview__folha ol {
+  margin-bottom: 0.75rem;
+}
+
+.pdf-preview__folha ul,
+.pdf-preview__folha ol {
+  padding-left: 1.25rem;
+}
+
+.pdf-preview__folha table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 0.86rem;
+}
+
+.pdf-preview__folha th,
+.pdf-preview__folha td {
+  border: 1px solid #cbd5e1;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+
+.pdf-preview__folha th {
+  background-color: #f8fafc;
+  font-weight: 700;
+}
+
+.pdf-preview__folha img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+  margin: 0.75rem 0;
+}
+
+@media (max-width: 640px) {
+  .pdf-preview__viewport {
+    padding: 0.75rem;
+  }
+
+  .pdf-preview__folha {
+    padding: 1.25rem;
+    min-height: auto;
+  }
+}
