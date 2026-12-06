@@ -128,11 +128,11 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
       </div>
 
       <main className="workspace__paineis">
-        <div className={abaMobile === 'preview' ? 'workspace__painel--oculto-mobile' : ''}>
+       <div className={`workspace__painel ${abaMobile === 'preview' ? 'workspace__painel--oculto-mobile' : ''}`}> 
           <MarkdownEditor valor={markdown} onChange={setMarkdown} />
         </div>
 
-        <div className={abaMobile === 'editor' ? 'workspace__painel--oculto-mobile' : ''}>
+       <div className={`workspace__painel ${abaMobile === 'editor' ? 'workspace__painel--oculto-mobile' : ''}`}> 
           <PdfPreview markdown={markdown} assets={assets} />
         </div>
       </main>
