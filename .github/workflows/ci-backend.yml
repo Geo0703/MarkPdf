@@ -1,0 +1,38 @@
+name: CI Back-end (FastAPI + Docker)
+
+on:
+  push:
+    branches: [develop, main]
+    paths:
+      - 'backend/**'
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - 'backend/**'
+
+jobs:
+  test-backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Instalar dependências de sistema (Tesseract e WeasyPrint)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-por libpango-1.0-0 libpangoft2-1.0-0 libcairo2
+
+      - name: Instalar dependências Python
+        run: pip install -r requirements.txt
+
+      - name: Executar testes Pytest
+        run: pytest
