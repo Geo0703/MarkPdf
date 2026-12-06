@@ -1,0 +1,96 @@
+/* Bloco principal da Tela 2 — Workspace de Edição (Metodologia BEM) */
+.workspace {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--cor-fundo-pagina);
+}
+
+/* Abas de alternância visíveis apenas no celular */
+.workspace__abas-mobile {
+  display: none;
+  padding: 0.625rem 1rem 0;
+  gap: 0.5rem;
+}
+
+.workspace__aba {
+  flex: 1;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--cor-borda);
+  border-radius: var(--raio-pequeno);
+  background-color: var(--cor-superficie);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--cor-texto-secundario);
+  cursor: pointer;
+}
+
+.workspace__aba--ativa {
+  background-color: var(--cor-primaria);
+  border-color: var(--cor-primaria);
+  color: #ffffff;
+}
+
+/* Grade lado a lado no desktop */
+.workspace__paineis {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+}
+
+.workspace__rodape {
+  padding: 0.875rem 1.25rem;
+  background-color: var(--cor-superficie);
+  border-top: 1px solid var(--cor-borda);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.workspace__download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  background-color: var(--cor-primaria);
+  color: #ffffff;
+  border: none;
+  border-radius: var(--raio-medio);
+  padding: 0.8rem 2.25rem;
+  font-size: 0.92rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+.workspace__download:hover:not(:disabled) {
+  background-color: var(--cor-primaria-hover);
+}
+
+.workspace__download:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* Layout responsivo mobile: abas ou empilhamento sem comprimir o teclado */
+@media (max-width: 900px) {
+  .workspace__abas-mobile {
+    display: flex;
+  }
+
+  .workspace__paineis {
+    grid-template-columns: 1fr;
+    padding: 0.75rem 1rem;
+  }
+
+  .workspace__painel--oculto-mobile {
+    display: none;
+  }
+
+  .workspace__download {
+    width: 100%;
+  }
+}
