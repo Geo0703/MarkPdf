@@ -1,9 +1,11 @@
 /* Bloco principal da Tela 2 — Workspace de Edição (Metodologia BEM) */
 .workspace {
-  height: 100vh;
   display: flex;
   flex-direction: column;
-  background-color: var(--cor-fundo-pagina);
+  background-color: var(--cor-fundo-pagina); 
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
 }
 
 /* Abas de alternância visíveis apenas no celular */
@@ -36,9 +38,17 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  overflow: hidden;
   gap: 1rem;
   padding: 1rem 1.25rem;
+}
+.workspace__painel {
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .workspace__rodape {
@@ -47,7 +57,10 @@
   border-top: 1px solid var(--cor-borda);
   display: flex;
   justify-content: center;
-  align-items: center;
+  align-items: center; 
+  flex-shrink: 0;
+  position: relative;
+  z-index: 10;
 }
 
 .workspace__download {
