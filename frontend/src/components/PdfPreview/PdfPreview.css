@@ -16,7 +16,8 @@
   justify-content: space-between;
   padding: 0.625rem 1rem;
   border-bottom: 1px solid var(--cor-borda);
-  background-color: #f8fafc;
+  background-color: #f8fafc; 
+  flex-shrink: 0;
 }
 
 .pdf-preview__titulo {
@@ -57,7 +58,8 @@
   padding: 1.5rem;
   display: flex;
   justify-content: center;
-  align-items: flex-start;
+  align-items: flex-start; 
+  min-height: 0;
 }
 
 /* Folha A4 simulando a saída gerada pelo WeasyPrint */
@@ -71,7 +73,10 @@
   transform-origin: top center;
   color: #1e293b;
   font-size: 0.92rem;
-  line-height: 1.65;
+  line-height: 1.65; 
+  flex-shrink: 0;
+  margin-bottom: 1.5rem;
+  overflow-wrap: anywhere;
 }
 
 .pdf-preview__folha h1 {
