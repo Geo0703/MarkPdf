@@ -1,0 +1,25 @@
+# Ambiente de desenvolvimento local unificado (Front-end React + Back-end FastAPI)
+services:
+  backend:
+    build:
+      context: ./backend
+    ports:
+      - "8000:7860"
+    environment:
+      - ALLOWED_ORIGINS=http://localhost:5173
+    volumes:
+      - ./backend/app:/app/app
+
+  frontend:
+    image: node:20-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev -- --host"
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+      - VITE_USE_MOCK=false
+    volumes:
+      - ./frontend:/app
+    depends_on:
+      - backend
