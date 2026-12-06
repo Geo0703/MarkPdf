@@ -11,6 +11,18 @@ class SecaoDocumento(BaseModel):
     endLine: int
 
 
+class BlocoLayout(BaseModel):
+    """Metadados espaciais e tipográficos de um bloco de texto no PDF original."""
+    id: str
+    page: int
+    bbox: list[float]  # [x0, y0, x1, y1] em pontos PDF
+    font_size: float
+    font_family: Literal["serif", "sans-serif", "monospace"] = "sans-serif"
+    color: str = "#111111"
+    align: Literal["left", "center", "right", "justify"] = "left"
+    original_markdown: str
+
+
 class AssetImagem(BaseModel):
     """Imagem embutida extraída do PDF e codificada em Base64."""
     id: str
@@ -30,28 +42,36 @@ class ParsePdfResponse(BaseModel):
     markdown: str
     sections: list[SecaoDocumento]
     assets: list[AssetImagem]
+    blocks: list[BlocoLayout] = Field(default_factory=list)
 
 
 class ExportAssetInput(BaseModel):
-    """Asset enviado pelo front-end para recompor imagens no PDF exportado."""
+    """Asset enviado pelo front-end para recompor imagens no fallback WeasyPrint."""
     id: str
     mime_type: str
     data_base64: str
 
 
 class ExportOptions(BaseModel):
-    """Opções de página para a geração de PDF via WeasyPrint."""
+    """Opções de página para fallback WeasyPrint."""
     page_size: str = Field(default="A4")
     margin_mm: int = Field(default=20, ge=5, le=40)
     theme: str = Field(default="clean")
 
 
 class ExportPdfRequest(BaseModel):
-    """Payload recebido no endpoint POST /api/pdf/export."""
+    """
+    Payload recebido no endpoint POST /api/pdf/export.
+    Quando `original_pdf_base64` e `blocks` são informados, aplica Patching In-Place
+    diretamente no PDF original (fidelidade ~100% na diagramação).
+    Caso contrário, usa o fallback WeasyPrint.
+    """
     filename: str
     markdown: str
     assets: list[ExportAssetInput] = Field(default_factory=list)
     options: ExportOptions = Field(default_factory=ExportOptions)
+    original_pdf_base64: str | None = None
+    blocks: list[BlocoLayout] = Field(default_factory=list)
 
 
 class OutlineRequest(BaseModel):
