@@ -1,4 +1,4 @@
-import type { AssetLocal, SecaoDocumento } from '../db/database';
+import type { AssetLocal, BlocoLayout, SecaoDocumento } from '../db/database';
 
 /**
  * Contrato de resposta do endpoint POST /api/pdf/parse.
@@ -11,6 +11,7 @@ export interface ParsePdfResponse {
   warnings: string[];
   markdown: string;
   sections: SecaoDocumento[];
+  blocks?: BlocoLayout[];
   assets: Array<{
     id: string;
     filename: string;
@@ -22,6 +23,20 @@ export interface ParsePdfResponse {
 
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 const USE_MOCK = (import.meta.env.VITE_USE_MOCK ?? 'true') === 'true';
+
+/** Converte um Blob (PDF original) para string Base64 pura sem prefixo data: */
+function blobParaBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const resultado = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = resultado.includes(',') ? resultado.split(',')[1] : resultado;
+      resolve(base64);
+    };
+    reader.onerror = () => reject(new Error('Falha ao ler o PDF original do IndexedDB.'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 /**
  * Verifica se a API está pronta e dispara o warm-up do container em produção.
@@ -38,7 +53,7 @@ export async function verificarSaudeApi(): Promise<boolean> {
 }
 
 /**
- * Envia um arquivo PDF para conversão em Markdown estruturado + extração de imagens.
+ * Envia um arquivo PDF para conversão em Markdown estruturado + mapa de blocos + imagens.
  */
 export async function converterPdfParaMarkdown(
   arquivo: File,
@@ -59,16 +74,11 @@ export async function converterPdfParaMarkdown(
         '## 1. Objeto',
         '',
         '- Documento convertido em **modo demonstração local**.',
-        '- Edite qualquer linha à esquerda e acompanhe o preview A4 em tempo real.',
-        '',
-        '| Serviço | Valor |',
-        '| :--- | :--- |',
-        '| Conversão PDF → Markdown | Ativo |',
-        '| Persistência IndexedDB | Ativo |',
       ].join('\n'),
       sections: [
-        { id: 'sec-1', title: 'Objeto', level: 2, startLine: 3, endLine: 11 },
+        { id: 'sec-1', title: 'Objeto', level: 2, startLine: 3, endLine: 5 },
       ],
+      blocks: [],
       assets: [],
     };
   }
@@ -92,21 +102,27 @@ export async function converterPdfParaMarkdown(
 }
 
 /**
- * Envia o Markdown editado e os assets de imagem para gerar o novo arquivo .pdf.
- * No modo mock, gera um Blob de demonstração ou aciona a impressão A4 limpa.
+ * Exporta o PDF aplicando Patching In-Place diretamente no PDF original
+ * (quando `originalPdfBlob` e `blocks` estão presentes), mantendo 100% da diagramação.
  */
 export async function exportarMarkdownParaPdf(
   filename: string,
   markdown: string,
-  assets: AssetLocal[]
+  assets: AssetLocal[],
+  originalPdfBlob?: Blob,
+  blocks?: BlocoLayout[]
 ): Promise<{ blob: Blob; downloadName: string }> {
   const nomeSaida = filename.replace(/\.pdf$/i, '') + '-editado.pdf';
 
   if (USE_MOCK) {
-    // Em modo mock (sem back-end), permite validar o fluxo de download sem erro
     const conteudoSimulado = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
     return { blob: conteudoSimulado, downloadName: nomeSaida.replace(/\.pdf$/i, '.md') };
   }
+
+  const originalPdfBase64 =
+    originalPdfBlob && blocks && blocks.length > 0
+      ? await blobParaBase64(originalPdfBlob)
+      : undefined;
 
   const resposta = await fetch(`${API_URL}/api/pdf/export`, {
     method: 'POST',
@@ -124,6 +140,8 @@ export async function exportarMarkdownParaPdf(
         margin_mm: 20,
         theme: 'clean',
       },
+      original_pdf_base64: originalPdfBase64,
+      blocks: blocks ?? [],
     }),
   });
 

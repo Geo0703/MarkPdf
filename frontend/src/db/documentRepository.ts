@@ -33,7 +33,7 @@ export async function atualizarMarkdownDocumento(docId: string, markdown: string
 }
 
 /**
- * Salva um PDF recém-convertido junto com suas imagens extraídas em uma única transação.
+ * Salva um PDF recém-convertido junto com seus blocos de layout e imagens em uma transação.
  */
 export async function salvarDocumentoConvertido(
   arquivoOriginal: File,
@@ -49,6 +49,7 @@ export async function salvarDocumentoConvertido(
     pageCount: resultadoParse.page_count,
     markdown: resultadoParse.markdown,
     sections: resultadoParse.sections,
+    blocks: resultadoParse.blocks ?? [],
     originalPdfBlob: arquivoOriginal,
     createdAt: agora,
     updatedAt: agora,

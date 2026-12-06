@@ -21,7 +21,7 @@ interface EditorWorkspaceProps {
 }
 
 /**
- * Tela 2 do MarkPDF: editor Markdown em tempo real + preview A4 + download do PDF.
+ * Tela 2 do MarkPDF: editor Markdown em tempo real + preview A4 + download com Patching In-Place.
  */
 export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
   const [documento, setDocumento] = useState<DocumentoLocal | null>(null);
@@ -32,7 +32,6 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
   const [processandoOcr, setProcessandoOcr] = useState(false);
   const [abaMobile, setAbaMobile] = useState<'editor' | 'preview'>('editor');
 
-  /** Carrega documento e imagens do IndexedDB ao abrir o workspace */
   useEffect(() => {
     Promise.all([obterDocumentoPorId(docId), listarAssetsDoDocumento(docId)]).then(
       ([doc, listaAssets]) => {
@@ -47,7 +46,6 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
     );
   }, [docId, onVoltar]);
 
-  /** Auto-save com debounce de 300 ms para não sobrecarregar o IndexedDB */
   useEffect(() => {
     if (!documento || markdown === documento.markdown) return;
 
@@ -61,7 +59,6 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
     return () => clearTimeout(timer);
   }, [markdown, documento]);
 
-  /** Força reprocessamento por OCR usando o Blob do PDF original salvo localmente */
   const handleReprocessarOcr = async () => {
     if (!documento) return;
     setProcessandoOcr(true);
@@ -76,7 +73,7 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
     }
   };
 
-  /** Exporta o Markdown atual + imagens para PDF e inicia o download */
+  /** Exporta o PDF enviando o original + mapa de blocos para preservar 100% da diagramação */
   const handleDownloadPdf = async () => {
     if (!documento) return;
     setExportando(true);
@@ -84,7 +81,9 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
       const { blob, downloadName } = await exportarMarkdownParaPdf(
         documento.filename,
         markdown,
-        assets
+        assets,
+        documento.originalPdfBlob,
+        documento.blocks
       );
       baixarBlobComoArquivo(blob, downloadName);
     } finally {
@@ -128,11 +127,19 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
       </div>
 
       <main className="workspace__paineis">
-       <div className={`workspace__painel ${abaMobile === 'preview' ? 'workspace__painel--oculto-mobile' : ''}`}> 
+        <div
+          className={`workspace__painel ${
+            abaMobile === 'preview' ? 'workspace__painel--oculto-mobile' : ''
+          }`}
+        >
           <MarkdownEditor valor={markdown} onChange={setMarkdown} />
         </div>
 
-       <div className={`workspace__painel ${abaMobile === 'editor' ? 'workspace__painel--oculto-mobile' : ''}`}> 
+        <div
+          className={`workspace__painel ${
+            abaMobile === 'editor' ? 'workspace__painel--oculto-mobile' : ''
+          }`}
+        >
           <PdfPreview markdown={markdown} assets={assets} />
         </div>
       </main>

@@ -2,14 +2,21 @@ import base64
 from collections import Counter
 import re
 import fitz  # PyMuPDF
-from app.schemas.pdf_schemas import AssetImagem, ParsePdfResponse, SecaoDocumento
+from app.schemas.pdf_schemas import (
+    AssetImagem,
+    BlocoLayout,
+    ParsePdfResponse,
+    SecaoDocumento,
+)
 from app.services.ocr_service import executar_ocr_pagina
 
 # Limiar mínimo de caracteres para considerar que a página possui texto nativo
 LIMIAR_TEXTO_NATIVO = 20
 
-# Padrões comuns de marcadores de lista em PDFs exportados do Word/Google Docs
+# Padrões de listas (bullets, letras e numeradas 1., 2., 3.)
 REGEX_BULLET = re.compile(r"^(?:[•◦▪▫–—\-]|o\s+)\s*(.+)$")
+REGEX_LISTA_NUMERADA = re.compile(r"^\d+\.\s+.+$")
+REGEX_LISTA_LETRADA = re.compile(r"^[a-z]\)\s+.+$")
 REGEX_SUBSECAO_NUMERADA = re.compile(r"^\d+\.\d+\.?\s+.+$")
 REGEX_SECAO_NUMERADA = re.compile(r"^\d+\.\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ].+$")
 
@@ -17,7 +24,6 @@ REGEX_SECAO_NUMERADA = re.compile(r"^\d+\.\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ].+$")
 def extrair_secoes_markdown(markdown: str) -> list[SecaoDocumento]:
     """
     Mapeia todos os cabeçalhos (#, ##, ###) do Markdown com seus intervalos de linha.
-    Essa estrutura alimenta o índice e o módulo de Skill IA (Fase 2).
     """
     linhas = markdown.splitlines()
     cabecalhos: list[tuple[int, int, str]] = []
@@ -43,10 +49,7 @@ def extrair_secoes_markdown(markdown: str) -> list[SecaoDocumento]:
 
 
 def _calcular_tamanho_fonte_corpo(doc: fitz.Document) -> float:
-    """
-    Descobre o tamanho predominante da fonte de parágrafo (moda ponderada por caracteres)
-    para distinguir automaticamente títulos, subtítulos e texto comum em qualquer PDF.
-    """
+    """Calcula o tamanho predominante da fonte de parágrafo no documento."""
     contagem: Counter[float] = Counter()
     for pagina in doc:
         dados = pagina.get_text("dict")
@@ -60,34 +63,45 @@ def _calcular_tamanho_fonte_corpo(doc: fitz.Document) -> float:
                         tamanho = round(float(span.get("size", 11.0)), 1)
                         contagem[tamanho] += len(texto)
 
-    if not contagem:
-        return 11.0
-    return contagem.most_common(1)[0][0]
+    return contagem.most_common(1)[0][0] if contagem else 11.0
+
+
+def _detectar_familia_fonte(nome_fonte: str) -> str:
+    """Classifica a fonte original do PDF em serif, monospace ou sans-serif."""
+    f = nome_fonte.lower()
+    if any(k in f for k in ("mono", "courier", "consolas", "code", "menlo")):
+        return "monospace"
+    if any(k in f for k in ("times", "serif", "georgia", "garamond", "cambria", "palatino", "minion", "cmr")):
+        return "serif"
+    return "sans-serif"
+
+
+def _int_para_hex(cor_int: int) -> str:
+    """Converte inteiro RGB do PyMuPDF para string hexadecimal #rrggbb."""
+    return f"#{cor_int & 0xFFFFFF:06x}"
 
 
 def _span_eh_negrito(span: dict) -> bool:
-    """Verifica se um span do PyMuPDF está em negrito via flags ou nome da fonte."""
     flags = int(span.get("flags", 0))
     fonte = str(span.get("font", "")).lower()
     return bool(flags & 16) or "bold" in fonte or "black" in fonte or "semibold" in fonte
 
 
 def _span_eh_italico(span: dict) -> bool:
-    """Verifica se um span do PyMuPDF está em itálico."""
     flags = int(span.get("flags", 0))
     fonte = str(span.get("font", "")).lower()
     return bool(flags & 2) or "italic" in fonte or "oblique" in fonte
 
 
-def _formatar_linha_com_estilos(linha_dict: dict) -> tuple[str, float, bool, int]:
+def _formatar_linha_com_estilos(linha_dict: dict) -> tuple[str, float, bool, int, str]:
     """
-    Reconstrói uma linha preservando negrito (**texto**) e itálico (*texto*),
-    agrupando spans adjacentes de mesmo estilo para gerar Markdown limpo.
-    Retorna: (texto_formatado, tamanho_max_fonte, toda_em_negrito, cor_predominante).
+    Reconstrói uma linha preservando negrito (**texto**) e itálico (*texto*).
+    Retorna: (texto_md, tamanho_max, toda_negrito, cor_int, nome_fonte_dominante).
     """
     segmentos: list[tuple[str, bool, bool]] = []
     tamanhos: list[float] = []
     cores: list[int] = []
+    fontes: Counter[str] = Counter()
     negritos = 0
     total_chars = 0
 
@@ -103,6 +117,7 @@ def _formatar_linha_com_estilos(linha_dict: dict) -> tuple[str, float, bool, int
         if chars_uteis > 0:
             tamanhos.append(round(float(span.get("size", 11.0)), 1))
             cores.append(int(span.get("color", 0)))
+            fontes[str(span.get("font", ""))] += chars_uteis
             total_chars += chars_uteis
             if eh_bold:
                 negritos += chars_uteis
@@ -118,85 +133,103 @@ def _formatar_linha_com_estilos(linha_dict: dict) -> tuple[str, float, bool, int
         if not texto.strip():
             partes.append(texto)
             continue
-
         espaco_esq = " " if texto.startswith(" ") else ""
         espaco_dir = " " if texto.endswith(" ") else ""
         miolo = texto.strip()
-
         if eh_bold and eh_italic:
             miolo = f"***{miolo}***"
         elif eh_bold:
             miolo = f"**{miolo}**"
         elif eh_italic:
             miolo = f"*{miolo}*"
-
         partes.append(f"{espaco_esq}{miolo}{espaco_dir}")
 
     texto_final = re.sub(r"\s{2,}", " ", "".join(partes)).strip()
     tamanho_max = max(tamanhos) if tamanhos else 11.0
     toda_negrito = total_chars > 0 and (negritos / total_chars) >= 0.85
     cor_principal = cores[0] if cores else 0
-    return texto_final, tamanho_max, toda_negrito, cor_principal
+    fonte_dom = fontes.most_common(1)[0][0] if fontes else ""
+    return texto_final, tamanho_max, toda_negrito, cor_principal, fonte_dom
 
 
 def _limpar_marcadores_md(texto: str) -> str:
-    """Remove ** e * ao promover uma linha inteira para cabeçalho (#, ##, ###)."""
     return texto.replace("***", "").replace("**", "").replace("*", "").strip()
 
 
-def _converter_bloco_texto_para_markdown(bloco: dict, tamanho_corpo: float) -> str:
+def _converter_bloco_texto(
+    bloco: dict,
+    tamanho_corpo: float,
+    largura_pagina: float,
+) -> tuple[str, float, str, str, str]:
     """
-    Converte um bloco de texto do PyMuPDF preservando:
-    - Títulos (#, ##, ###) por tamanho de fonte, cor destacada e numeração de seção;
-    - Listas com marcadores (•, o, -) e listas alfabéticas (a), b));
-    - Parágrafos contínuos (juntando quebras de linha artificiais do PDF).
+    Converte um bloco de texto do PyMuPDF para Markdown estruturado e devolve seus
+    metadados tipográficos para Patching In-Place no PDF original.
     """
     linhas_raw = bloco.get("lines", [])
     if not linhas_raw:
-        return ""
+        return "", tamanho_corpo, "sans-serif", "#111111", "left"
 
-    linhas_processadas: list[tuple[str, float, bool, int]] = []
+    linhas_proc = []
+    fontes_bloco: Counter[str] = Counter()
     for linha_dict in linhas_raw:
-        texto_md, tam, bold, cor = _formatar_linha_com_estilos(linha_dict)
+        texto_md, tam, bold, cor, fonte_dom = _formatar_linha_com_estilos(linha_dict)
         if texto_md:
-            linhas_processadas.append((texto_md, tam, bold, cor))
+            linhas_proc.append((texto_md, tam, bold, cor))
+            if fonte_dom:
+                fontes_bloco[fonte_dom] += len(texto_md)
 
-    if not linhas_processadas:
-        return ""
+    if not linhas_proc:
+        return "", tamanho_corpo, "sans-serif", "#111111", "left"
 
-    texto_unido_limpo = " ".join(_limpar_marcadores_md(l[0]) for l in linhas_processadas)
-    tam_bloco = max(l[1] for l in linhas_processadas)
-    todo_negrito = all(l[2] for l in linhas_processadas)
-    cor_destaque = any(l[3] not in (0, 0x111111, 0x222222, 0x333333) for l in linhas_processadas)
+    tam_bloco = max(l[1] for l in linhas_proc)
+    cor_hex = _int_para_hex(linhas_proc[0][3])
+    familia = _detectar_familia_fonte(fontes_bloco.most_common(1)[0][0] if fontes_bloco else "")
 
+    # Estima alinhamento pelo bbox horizontal em relação à página
+    x0, _, x1, _ = bloco.get("bbox", [0, 0, largura_pagina, 0])
+    margem_esq = x0
+    margem_dir = max(0.0, largura_pagina - x1)
+    if abs(margem_esq - margem_dir) < 18 and (x1 - x0) < largura_pagina * 0.72:
+        alinhamento = "center"
+    else:
+        alinhamento = "left"
+
+    texto_unido_limpo = " ".join(_limpar_marcadores_md(l[0]) for l in linhas_proc)
+    todo_negrito = all(l[2] for l in linhas_proc)
+    cor_destaque = any(l[3] not in (0, 0x111111, 0x222222, 0x333333) for l in linhas_proc)
     eh_curto = len(texto_unido_limpo) <= 130 and not texto_unido_limpo.endswith(".")
-    if tam_bloco >= tamanho_corpo + 5.0 and len(texto_unido_limpo) <= 120:
-        return f"# {texto_unido_limpo}"
-    if (tam_bloco >= tamanho_corpo + 1.5 or (todo_negrito and cor_destaque)) and eh_curto:
-        if REGEX_SUBSECAO_NUMERADA.match(texto_unido_limpo):
-            return f"### {texto_unido_limpo}"
-        return f"## {texto_unido_limpo}"
-    if REGEX_SUBSECAO_NUMERADA.match(texto_unido_limpo) and todo_negrito and eh_curto:
-        return f"### {texto_unido_limpo}"
-    if REGEX_SECAO_NUMERADA.match(texto_unido_limpo) and todo_negrito and eh_curto:
-        return f"## {texto_unido_limpo}"
-    if todo_negrito and len(linhas_processadas) == 1 and eh_curto and not REGEX_BULLET.match(texto_unido_limpo):
-        return f"### {texto_unido_limpo}"
 
+    if tam_bloco >= tamanho_corpo + 5.0 and len(texto_unido_limpo) <= 120:
+        return f"# {texto_unido_limpo}", tam_bloco, familia, cor_hex, alinhamento
+    if (tam_bloco >= tamanho_corpo + 1.5 or (todo_negrito and cor_destaque)) and eh_curto:
+        prefixo = "###" if REGEX_SUBSECAO_NUMERADA.match(texto_unido_limpo) else "##"
+        return f"{prefixo} {texto_unido_limpo}", tam_bloco, familia, cor_hex, alinhamento
+    if REGEX_SUBSECAO_NUMERADA.match(texto_unido_limpo) and todo_negrito and eh_curto:
+        return f"### {texto_unido_limpo}", tam_bloco, familia, cor_hex, alinhamento
+    if REGEX_SECAO_NUMERADA.match(texto_unido_limpo) and todo_negrito and eh_curto:
+        return f"## {texto_unido_limpo}", tam_bloco, familia, cor_hex, alinhamento
+
+    # Trata listas (bullets, numeradas 1., 2., 3. e alfabéticas a), b)) sem colar itens
     itens_saida: list[str] = []
     acumulador = ""
 
-    for texto_md, _, _, _ in linhas_processadas:
+    for texto_md, _, _, _ in linhas_proc:
         sem_md = _limpar_marcadores_md(texto_md)
-        match_bullet = REGEX_BULLET.match(sem_md)
 
-        if match_bullet:
+        if REGEX_BULLET.match(sem_md):
             if acumulador:
                 itens_saida.append(acumulador.strip())
                 acumulador = ""
-            corpo_item = re.sub(r"^(?:\*{1,3})?(?:[•◦▪▫–—\-]|o\s+)\s*(?:\*{1,3})?", "", texto_md).strip()
+            corpo_item = re.sub(
+                r"^(?:\*{1,3})?(?:[•◦▪▫–—\-]|o\s+)\s*(?:\*{1,3})?", "", texto_md
+            ).strip()
             acumulador = f"- {corpo_item}"
-        elif re.match(r"^[a-z]\)\s+", sem_md):
+        elif REGEX_LISTA_NUMERADA.match(sem_md):
+            if acumulador:
+                itens_saida.append(acumulador.strip())
+                acumulador = ""
+            acumulador = texto_md
+        elif REGEX_LISTA_LETRADA.match(sem_md):
             if acumulador:
                 itens_saida.append(acumulador.strip())
                 acumulador = ""
@@ -212,7 +245,7 @@ def _converter_bloco_texto_para_markdown(bloco: dict, tamanho_corpo: float) -> s
     if acumulador:
         itens_saida.append(acumulador.strip())
 
-    return "\n".join(itens_saida)
+    return "\n".join(itens_saida), tam_bloco, familia, cor_hex, alinhamento
 
 
 def processar_pdf(
@@ -222,8 +255,8 @@ def processar_pdf(
     ocr_lang: str = "por+eng",
 ) -> ParsePdfResponse:
     """
-    Converte um PDF em Markdown estruturado preservando títulos, negrito/itálico,
-    parágrafos, listas e posição vertical das imagens embutidas, com fallback OCR.
+    Extrai o PDF em Markdown estruturado com marcadores de bloco (`<!-- block:pX-bY -->`)
+    e metadados espaciais (`blocks`), permitindo Patching In-Place 100% fiel na exportação.
     """
     doc = fitz.open(stream=conteudo_bytes, filetype="pdf")
     if doc.is_encrypted:
@@ -233,11 +266,14 @@ def processar_pdf(
     tamanho_corpo = _calcular_tamanho_fonte_corpo(doc)
     partes_paginas: list[str] = []
     assets: list[AssetImagem] = []
+    blocos_layout: list[BlocoLayout] = []
     paginas_ocr: list[int] = []
     avisos: list[str] = []
     contador_imagens = 0
 
     for numero_pagina, pagina in enumerate(doc, start=1):
+        largura_pagina = float(pagina.rect.width)
+        altura_pagina = float(pagina.rect.height)
         texto_bruto = pagina.get_text("text").strip()
         precisa_ocr = ocr_mode == "force" or (
             ocr_mode == "auto" and len(texto_bruto) < LIMIAR_TEXTO_NATIVO
@@ -251,17 +287,55 @@ def processar_pdf(
             avisos.append(
                 f"A página {numero_pagina} foi processada via OCR ({ocr_lang})."
             )
-            elementos_ordenados.append((0.0, texto_ocr))
+            bloco_id = f"p{numero_pagina}-b1"
+            blocos_layout.append(
+                BlocoLayout(
+                    id=bloco_id,
+                    page=numero_pagina,
+                    bbox=[36.0, 36.0, largura_pagina - 36.0, altura_pagina - 36.0],
+                    font_size=tamanho_corpo,
+                    font_family="sans-serif",
+                    color="#111111",
+                    align="left",
+                    original_markdown=texto_ocr,
+                )
+            )
+            elementos_ordenados.append((0.0, f"<!-- block:{bloco_id} -->\n{texto_ocr}"))
         else:
             dados_pagina = pagina.get_text("dict")
+            indice_bloco = 0
             for bloco in dados_pagina.get("blocks", []):
                 if bloco.get("type") != 0:
                     continue
-                md_bloco = _converter_bloco_texto_para_markdown(bloco, tamanho_corpo)
-                if md_bloco:
-                    y0 = float(bloco.get("bbox", [0, 0, 0, 0])[1])
-                    elementos_ordenados.append((y0, md_bloco))
+                md_bloco, tam, familia, cor_hex, align = _converter_bloco_texto(
+                    bloco, tamanho_corpo, largura_pagina
+                )
+                if not md_bloco:
+                    continue
 
+                bbox = [round(float(v), 2) for v in bloco.get("bbox", [0, 0, 0, 0])]
+                # Ignora cabeçalhos/rodapés fixos nas margens extremas no modo multi-página
+                # para que fiquem intactos no PDF original sem poluir o editor Markdown
+                if len(doc) > 1 and (bbox[3] < altura_pagina * 0.065 or bbox[1] > altura_pagina * 0.935):
+                    continue
+
+                indice_bloco += 1
+                bloco_id = f"p{numero_pagina}-b{indice_bloco}"
+                blocos_layout.append(
+                    BlocoLayout(
+                        id=bloco_id,
+                        page=numero_pagina,
+                        bbox=bbox,
+                        font_size=tam,
+                        font_family=familia,
+                        color=cor_hex,
+                        align=align,
+                        original_markdown=md_bloco,
+                    )
+                )
+                elementos_ordenados.append((bbox[1], f"<!-- block:{bloco_id} -->\n{md_bloco}"))
+
+        # Imagens embutidas aparecem no preview em tempo real, mas permanecem intactas no PDF original
         for img_info in pagina.get_images(full=True):
             xref = img_info[0]
             base_img = doc.extract_image(xref)
@@ -296,7 +370,7 @@ def processar_pdf(
     total_paginas = len(doc)
     doc.close()
 
-    markdown_final = "\n\n---\n\n".join(partes_paginas).strip() + "\n"
+    markdown_final = "\n\n".join(partes_paginas).strip() + "\n"
     if not paginas_ocr:
         modo = "native_text"
     elif len(paginas_ocr) == total_paginas:
@@ -313,4 +387,5 @@ def processar_pdf(
         markdown=markdown_final,
         sections=extrair_secoes_markdown(markdown_final),
         assets=assets,
+        blocks=blocos_layout,
     )
