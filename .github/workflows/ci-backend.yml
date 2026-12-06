@@ -5,10 +5,12 @@ on:
     branches: [develop, main]
     paths:
       - 'backend/**'
+      - '.github/workflows/ci-backend.yml'
   pull_request:
     branches: [develop, main]
     paths:
       - 'backend/**'
+      - '.github/workflows/ci-backend.yml'
 
 jobs:
   test-backend:
@@ -29,10 +31,12 @@ jobs:
       - name: Instalar dependências de sistema (Tesseract e WeasyPrint)
         run: |
           sudo apt-get update
-          sudo apt-get install -y tesseract-ocr tesseract-ocr-por libpango-1.0-0 libpangoft2-1.0-0 libcairo2
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-por libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libharfbuzz0b libgdk-pixbuf-2.0-0
 
       - name: Instalar dependências Python
         run: pip install -r requirements.txt
 
       - name: Executar testes Pytest
-        run: pytest
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -v
