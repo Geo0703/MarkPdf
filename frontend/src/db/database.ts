@@ -1,8 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 
 /**
- * Representa uma seção estruturada do documento Markdown.
- * Já nasce preparada para a Fase 2 (Skill de IA ler/editar por seção).
+ * Representa uma seção estruturada do documento Markdown (Fase 2 — Skill IA).
  */
 export interface SecaoDocumento {
   id: string;
@@ -10,6 +9,21 @@ export interface SecaoDocumento {
   level: number;
   startLine: number;
   endLine: number;
+}
+
+/**
+ * Metadados espaciais e tipográficos de um bloco no PDF original
+ * usados para aplicar Patching In-Place 100% fiel na exportação.
+ */
+export interface BlocoLayout {
+  id: string;
+  page: number;
+  bbox: number[];
+  font_size: number;
+  font_family: 'serif' | 'sans-serif' | 'monospace';
+  color: string;
+  align: 'left' | 'center' | 'right' | 'justify';
+  original_markdown: string;
 }
 
 /**
@@ -22,6 +36,7 @@ export interface DocumentoLocal {
   pageCount: number;
   markdown: string;
   sections: SecaoDocumento[];
+  blocks?: BlocoLayout[];
   originalPdfBlob: Blob;
   createdAt: number;
   updatedAt: number;
@@ -31,7 +46,7 @@ export interface DocumentoLocal {
  * Imagem extraída do PDF e referenciada no Markdown via `asset://img-N`.
  */
 export interface AssetLocal {
-  key: string; // Chave composta: `${docId}:${assetId}`
+  key: string;
   docId: string;
   assetId: string;
   mimeType: string;
@@ -40,7 +55,6 @@ export interface AssetLocal {
 
 /**
  * Instância do banco local IndexedDB gerenciada via Dexie.
- * Substitui o localStorage para suportar arquivos PDF e imagens sem estourar 5 MB.
  */
 class MarkPdfDatabase extends Dexie {
   documents!: Table<DocumentoLocal, string>;
@@ -50,9 +64,7 @@ class MarkPdfDatabase extends Dexie {
     super('MarkPdfDB');
 
     this.version(1).stores({
-      // Índices usados para ordenação por data de atualização e busca por nome
       documents: 'id, filename, updatedAt',
-      // Índice por docId permite excluir todos os assets ao remover um documento
       assets: 'key, docId',
     });
   }
