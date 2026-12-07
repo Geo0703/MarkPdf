@@ -150,3 +150,31 @@ def test_paginacao_automatica_cria_continuacao_quando_estoura_pagina() -> None:
     assert "Paragrafo extenso 34:" in texto_total
     assert "Conclusao final preservada" in texto_total
     doc_final.close()
+
+
+def test_endpoint_export_aceita_nome_unicode_e_retorna_pdf() -> None:
+    """
+    Valida ponta a ponta o endpoint POST /api/pdf/export inclusive com caracteres
+    Unicode fora do Latin-1 (como travessão `—`) no nome do arquivo.
+    """
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_text((72, 100), "Relatorio original", fontsize=12)
+    pdf_original = doc.tobytes()
+    doc.close()
+
+    parsed = processar_pdf(pdf_original, "Relatório — Versão Final.pdf")
+    markdown_editado = parsed.markdown.replace("Relatorio original", "Relatorio revisado")
+
+    resposta = client.post(
+        "/api/pdf/export",
+        json={
+            "filename": "Relatório — Versão Final-editado.pdf",
+            "markdown": markdown_editado,
+            "original_pdf_base64": base64.b64encode(pdf_original).decode("ascii"),
+            "blocks": [b.model_dump() for b in parsed.blocks],
+        },
+    )
+    assert resposta.status_code == 200
+    assert resposta.headers["content-type"] == "application/pdf"
+    assert resposta.content.startswith(b"%PDF")
