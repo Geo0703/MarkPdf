@@ -23,7 +23,6 @@ def _extrair_blocos_editados(markdown: str) -> dict[str, str]:
         inicio = match.end()
         fim = matches[idx + 1].start() if idx + 1 < len(matches) else len(markdown)
         trecho = markdown[inicio:fim]
-        # Remove marcadores de imagem (as imagens reais ficam intactas no PDF original)
         trecho_sem_imgs = REGEX_IMAGEM_ASSET.sub("", trecho).strip()
         blocos_editados[block_id] = trecho_sem_imgs
 
@@ -49,32 +48,26 @@ def aplicar_patch_pdf_original(payload: ExportPdfRequest) -> bytes:
     blocos_editados = _extrair_blocos_editados(payload.markdown)
     md_parser = MarkdownIt("commonmark", {"breaks": True, "html": False}).enable("table")
 
-    # Agrupa somente os blocos que realmente foram modificados por página
     alteracoes_por_pagina: dict[int, list[tuple[BlocoLayout, str]]] = {}
     for bloco in payload.blocks:
         novo_md = blocos_editados.get(bloco.id, "")
         if _normalizar_comparacao(novo_md) != _normalizar_comparacao(bloco.original_markdown):
             alteracoes_por_pagina.setdefault(bloco.page, []).append((bloco, novo_md))
 
-    # Aplica redaction + reinserção apenas nas páginas alteradas
     for numero_pagina, lista_alteracoes in alteracoes_por_pagina.items():
         if numero_pagina < 1 or numero_pagina > len(doc):
             continue
         pagina = doc[numero_pagina - 1]
 
-        # 1. Marca redactions brancas em todos os blocos alterados da página
         retangulos: list[tuple[BlocoLayout, str, fitz.Rect]] = []
         for bloco, novo_md in lista_alteracoes:
             x0, y0, x1, y1 = bloco.bbox
-            # Pequena folga vertical para limpar descendentes sem invadir outros blocos
             rect_redact = fitz.Rect(max(0, x0 - 1.0), max(0, y0 - 1.0), x1 + 2.0, y1 + 1.5)
             pagina.add_redact_annot(rect_redact, fill=(1, 1, 1))
             retangulos.append((bloco, novo_md, rect_redact))
 
-        # Aplica redaction SEM apagar imagens subjacentes
         pagina.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
 
-        # 2. Reinsere apenas os blocos que continuam com texto
         for bloco, novo_md, rect_base in retangulos:
             if not novo_md.strip():
                 continue
@@ -86,6 +79,7 @@ def aplicar_patch_pdf_original(payload: ExportPdfRequest) -> bytes:
                 font-size: {bloco.font_size}pt;
                 color: {bloco.color};
                 line-height: 1.32;
+                font-variant-ligatures: none;
                 margin: 0;
                 padding: 0;
             }}
@@ -95,7 +89,6 @@ def aplicar_patch_pdf_original(payload: ExportPdfRequest) -> bytes:
             li {{ margin-bottom: 2pt; }}
             """
 
-            # Caixa com pequena margem extra à direita/baixo para acomodar textos levemente maiores
             rect_insert = fitz.Rect(
                 rect_base.x0,
                 rect_base.y0,
