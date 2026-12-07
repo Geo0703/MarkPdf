@@ -68,6 +68,17 @@ def _retangulo_seguro(x0: float, y0: float, x1: float, y1: float) -> fitz.Rect:
     return fitz.Rect(x0, y0, x1_valido, y1_valido)
 
 
+def _inserir_html_seguro(pagina: fitz.Page, rect: fitz.Rect, html: str, css: str) -> None:
+    """
+    Insere HTML em escala real (`scale_low=0.95`). Se houver micro-diferença métrica
+    que impeça o encaixe (`spare < 0`), aplica fallback suave com `scale_low=0.6` para
+    nunca perder conteúdo.
+    """
+    spare, _ = pagina.insert_htmlbox(rect, html, css=css, scale_low=0.95)
+    if spare < 0:
+        pagina.insert_htmlbox(rect, html, css=css, scale_low=0.6)
+
+
 def _medir_altura_html(html: str, css: str, largura: float, font_size: float = 11.0) -> float:
     """
     Mede a altura real (em pontos PDF) necessária para renderizar o HTML em escala 100%,
@@ -94,12 +105,49 @@ def _medir_altura_html(html: str, css: str, largura: float, font_size: float = 1
         return float(linhas_estimadas * font_size * 1.4)
 
 
-def _largura_segura_bloco(bloco: BlocoLayout, largura_pagina: float) -> tuple[float, float]:
-    """Calcula `(x0, x1)` seguros dentro da largura útil da página."""
+def _largura_segura_bloco(
+    bloco: BlocoLayout,
+    largura_pagina: float,
+    blocos_pagina: list[BlocoLayout] | None = None,
+) -> tuple[float, float]:
+    """
+    Calcula `(x0, x1)` seguros dentro da largura útil da página.
+    Quando não há outro bloco ao lado na mesma faixa vertical (layout de coluna única),
+    permite expandir até a margem direita natural da página para evitar quebras estreitas
+    artificiais ao alongar uma linha originalmente curta.
+    """
     x0 = max(MARGEM_LATERAL_MINIMA, float(bloco.bbox[0]) - 1.0)
-    x1 = min(largura_pagina - MARGEM_LATERAL_MINIMA, float(bloco.bbox[2]) + 6.0)
-    if x1 - x0 < 60.0:
-        x1 = min(largura_pagina - MARGEM_LATERAL_MINIMA, x0 + 200.0)
+    x1_original = min(largura_pagina - MARGEM_LATERAL_MINIMA, float(bloco.bbox[2]) + 6.0)
+
+    # Verifica se existe coluna vizinha à direita na mesma faixa vertical do bloco
+    vizinho_direita: float | None = None
+    if blocos_pagina:
+        y0_b, y1_b = float(bloco.bbox[1]), float(bloco.bbox[3])
+        for outro in blocos_pagina:
+            if outro.id == bloco.id or len(outro.bbox) < 4:
+                continue
+            y0_o, y1_o = float(outro.bbox[1]), float(outro.bbox[3])
+            sobrepoe_vertical = min(y1_b, y1_o) > max(y0_b, y0_o) - 4.0
+            esta_a_direita = float(outro.bbox[0]) >= float(bloco.bbox[2]) - 2.0
+            if sobrepoe_vertical and esta_a_direita:
+                limite_vizinho = float(outro.bbox[0]) - 8.0
+                if vizinho_direita is None or limite_vizinho < vizinho_direita:
+                    vizinho_direita = limite_vizinho
+
+    if vizinho_direita is not None:
+        x1 = min(x1_original, vizinho_direita)
+    else:
+        # Expande até a margem direita simétrica da página (ou maior x1 já usado na página)
+        maior_x1_pagina = max(
+            (float(b.bbox[2]) for b in (blocos_pagina or []) if len(b.bbox) >= 4),
+            default=x1_original,
+        )
+        margem_dir_estimada = max(MARGEM_LATERAL_MINIMA, min(x0, 72.0))
+        x1 = min(
+            largura_pagina - MARGEM_LATERAL_MINIMA,
+            max(x1_original, maior_x1_pagina, largura_pagina - margem_dir_estimada),
+        )
+
     return x0, max(x0 + 24.0, x1)
 
 
@@ -175,7 +223,7 @@ def _calcular_limites_pagina(
     """
     altura_pagina = float(pagina.rect.height)
     if blocos_pagina:
-        menor_y0 = min(float(b.bbox[1]) for b in blocos_pagina)
+        menor_y0 = min(float(b.bbox[1]) for b in blocos_pagina if len(b.bbox) >= 4)
         margem_superior = min(max(36.0, menor_y0), 72.0)
     else:
         margem_superior = MARGEM_SUPERIOR_CONTINUACAO
@@ -191,6 +239,7 @@ def _calcular_limites_pagina(
 def _aplicar_patch_simples_pagina(
     pagina: fitz.Page,
     alteracoes: list[tuple[BlocoLayout, str, float]],
+    blocos_pagina: list[BlocoLayout],
     md_parser: MarkdownIt,
 ) -> None:
     """
@@ -199,7 +248,7 @@ def _aplicar_patch_simples_pagina(
     """
     retangulos: list[tuple[BlocoLayout, str, fitz.Rect, float]] = []
     for bloco, novo_md, altura_real in alteracoes:
-        x0, y0, x1, y1 = bloco.bbox
+        x0, y0, x1, y1 = bloco.bbox[:4]
         rect_redact = _retangulo_seguro(max(0.0, x0 - 1.0), max(0.0, y0 - 1.0), x1 + 2.0, y1 + 1.5)
         pagina.add_redact_annot(rect_redact, fill=(1, 1, 1))
         retangulos.append((bloco, novo_md, rect_redact, altura_real))
@@ -214,15 +263,15 @@ def _aplicar_patch_simples_pagina(
 
         html_bloco = md_parser.render(novo_md)
         css_bloco = _montar_css_bloco(bloco)
-        x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina)
+        x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina, blocos_pagina)
         altura_caixa = max(rect_base.height + 4.0, altura_real + FOLGA_ALTURA_BLOCO)
         y1_seg = min(altura_pagina - 8.0, rect_base.y0 + altura_caixa)
 
-        pagina.insert_htmlbox(
+        _inserir_html_seguro(
+            pagina,
             _retangulo_seguro(x0_seg, rect_base.y0, x1_seg, y1_seg),
             html_bloco,
-            css=css_bloco,
-            scale_low=0.95,
+            css_bloco,
         )
 
 
@@ -255,7 +304,7 @@ def _aplicar_reflow_e_paginacao_pagina(
     for bloco in blocos_pagina[:primeiro_indice_reflow]:
         novo_md = conteudos_por_id[bloco.id]
         if _normalizar_comparacao(novo_md) != _normalizar_comparacao(bloco.original_markdown):
-            x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina)
+            x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina, blocos_pagina)
             altura_real = _medir_altura_html(
                 md_parser.render(novo_md),
                 _montar_css_bloco(bloco),
@@ -268,14 +317,14 @@ def _aplicar_reflow_e_paginacao_pagina(
 
     # 2. Aplica redaction limpa na página original apenas nos blocos afetados (preserva imagens)
     for bloco, _, _ in blocos_antes_editados:
-        x0, y0, x1, y1 = bloco.bbox
+        x0, y0, x1, y1 = bloco.bbox[:4]
         pagina_origem.add_redact_annot(
             _retangulo_seguro(max(0.0, x0 - 1.0), max(0.0, y0 - 1.0), x1 + 2.0, y1 + 1.5),
             fill=(1, 1, 1),
         )
 
     for bloco in blocos_em_reflow:
-        x0, y0, x1, y1 = bloco.bbox
+        x0, y0, x1, y1 = bloco.bbox[:4]
         pagina_origem.add_redact_annot(
             _retangulo_seguro(max(0.0, x0 - 1.0), max(0.0, y0 - 1.0), x1 + 2.0, y1 + 1.5),
             fill=(1, 1, 1),
@@ -287,17 +336,17 @@ def _aplicar_reflow_e_paginacao_pagina(
     for bloco, novo_md, altura_real in blocos_antes_editados:
         if not novo_md.strip():
             continue
-        x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina)
+        x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina, blocos_pagina)
         y0_orig = max(0.0, float(bloco.bbox[1]) - 1.0)
         altura_caixa = max(
             float(bloco.bbox[3] - bloco.bbox[1]) + 4.0,
             altura_real + FOLGA_ALTURA_BLOCO,
         )
-        pagina_origem.insert_htmlbox(
+        _inserir_html_seguro(
+            pagina_origem,
             _retangulo_seguro(x0_seg, y0_orig, x1_seg, min(limite_inferior, y0_orig + altura_caixa)),
             md_parser.render(novo_md),
-            css=_montar_css_bloco(bloco),
-            scale_low=0.95,
+            _montar_css_bloco(bloco),
         )
 
     # 4. Redistribui sequencialmente os blocos em reflow, criando novas páginas quando necessário
@@ -324,7 +373,7 @@ def _aplicar_reflow_e_paginacao_pagina(
             if cursor_y > margem_superior + 1.0:
                 cursor_y += gap_efetivo
 
-        x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina)
+        x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina, blocos_pagina)
         largura_bloco = x1_seg - x0_seg
         css_bloco = _montar_css_bloco(bloco)
 
@@ -339,11 +388,11 @@ def _aplicar_reflow_e_paginacao_pagina(
 
             # Caso 1: cabe integralmente no espaço restante da página atual
             if altura_caixa <= espaco_disponivel:
-                pagina_atual.insert_htmlbox(
+                _inserir_html_seguro(
+                    pagina_atual,
                     _retangulo_seguro(x0_seg, cursor_y, x1_seg, cursor_y + altura_caixa),
                     html_restante,
-                    css=css_bloco,
-                    scale_low=0.95,
+                    css_bloco,
                 )
                 cursor_y += altura_necessaria + 2.0
                 break
@@ -383,11 +432,11 @@ def _aplicar_reflow_e_paginacao_pagina(
                 html_parte, css_bloco, largura_bloco, bloco.font_size
             )
             y1_parte = min(limite_inferior, cursor_y + altura_parte + FOLGA_ALTURA_BLOCO)
-            pagina_atual.insert_htmlbox(
+            _inserir_html_seguro(
+                pagina_atual,
                 _retangulo_seguro(x0_seg, cursor_y, x1_seg, y1_parte),
                 html_parte,
-                css=css_bloco,
-                scale_low=0.95,
+                css_bloco,
             )
 
             restante_md = proximo_restante
@@ -413,9 +462,11 @@ def aplicar_patch_pdf_original(payload: ExportPdfRequest) -> bytes:
     blocos_editados = _extrair_blocos_editados(payload.markdown)
     md_parser = MarkdownIt("commonmark", {"breaks": True, "html": False}).enable("table")
 
-    # Agrupa todos os blocos por página na ordem vertical de leitura
+    # Agrupa todos os blocos válidos por página na ordem vertical de leitura
     blocos_por_pagina: dict[int, list[BlocoLayout]] = {}
     for bloco in payload.blocks:
+        if len(bloco.bbox) < 4:
+            continue
         blocos_por_pagina.setdefault(bloco.page, []).append(bloco)
 
     for lista in blocos_por_pagina.values():
@@ -445,7 +496,7 @@ def aplicar_patch_pdf_original(payload: ExportPdfRequest) -> bytes:
             if _normalizar_comparacao(novo_md) == _normalizar_comparacao(bloco.original_markdown):
                 continue
 
-            x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina)
+            x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina, blocos_pagina)
             altura_real = _medir_altura_html(
                 md_parser.render(novo_md),
                 _montar_css_bloco(bloco),
@@ -471,7 +522,7 @@ def aplicar_patch_pdf_original(payload: ExportPdfRequest) -> bytes:
             continue
 
         if primeiro_indice_reflow is None:
-            _aplicar_patch_simples_pagina(pagina, alteracoes_simples, md_parser)
+            _aplicar_patch_simples_pagina(pagina, alteracoes_simples, blocos_pagina, md_parser)
         else:
             _aplicar_reflow_e_paginacao_pagina(
                 doc=doc,
