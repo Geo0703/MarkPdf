@@ -24,18 +24,33 @@ export interface ParsePdfResponse {
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 const USE_MOCK = (import.meta.env.VITE_USE_MOCK ?? 'true') === 'true';
 
-/** Converte um Blob (PDF original) para string Base64 pura sem prefixo data: */
+/**
+ * Cache em memória (WeakMap) para evitar re-codificar o mesmo PDF original em Base64
+ * a cada atualização em tempo real durante a edição.
+ */
+const cacheBase64PorBlob = new WeakMap<Blob, Promise<string>>();
+
+/** Converte um Blob (PDF original) para string Base64 pura sem prefixo data:, com cache. */
 function blobParaBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
+  const emCache = cacheBase64PorBlob.get(blob);
+  if (emCache) return emCache;
+
+  const promessa = new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onloadend = () => {
       const resultado = typeof reader.result === 'string' ? reader.result : '';
       const base64 = resultado.includes(',') ? resultado.split(',')[1] : resultado;
       resolve(base64);
     };
-    reader.onerror = () => reject(new Error('Falha ao ler o PDF original do IndexedDB.'));
+    reader.onerror = () => {
+      cacheBase64PorBlob.delete(blob);
+      reject(new Error('Falha ao ler o PDF original do IndexedDB.'));
+    };
     reader.readAsDataURL(blob);
   });
+
+  cacheBase64PorBlob.set(blob, promessa);
+  return promessa;
 }
 
 /**
@@ -102,15 +117,16 @@ export async function converterPdfParaMarkdown(
 }
 
 /**
- * Exporta o PDF aplicando Patching In-Place diretamente no PDF original
- * (quando `originalPdfBlob` e `blocks` estão presentes), mantendo 100% da diagramação.
+ * Exporta o PDF aplicando Patching In-Place com Reflow Dinâmico diretamente no PDF original
+ * (quando `originalPdfBlob` e `blocks` estão presentes), com suporte a cancelamento via AbortSignal.
  */
 export async function exportarMarkdownParaPdf(
   filename: string,
   markdown: string,
   assets: AssetLocal[],
   originalPdfBlob?: Blob,
-  blocks?: BlocoLayout[]
+  blocks?: BlocoLayout[],
+  signal?: AbortSignal
 ): Promise<{ blob: Blob; downloadName: string }> {
   const nomeSaida = filename.replace(/\.pdf$/i, '') + '-editado.pdf';
 
@@ -127,6 +143,7 @@ export async function exportarMarkdownParaPdf(
   const resposta = await fetch(`${API_URL}/api/pdf/export`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({
       filename: nomeSaida,
       markdown,
