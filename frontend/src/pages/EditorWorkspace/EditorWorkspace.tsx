@@ -28,7 +28,7 @@ interface EditorWorkspaceProps {
 /**
  * Tela 2 do MarkPDF:
  * - Esquerda: edição limpa por blocos (sem exibir <!-- block:... -->).
- * - Direita: visor do próprio PDF já renderizado com as alterações via Patching In-Place.
+ * - Direita: visor em <canvas> do PDF real atualizado automaticamente em segundo plano.
  */
 export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
   const [documento, setDocumento] = useState<DocumentoLocal | null>(null);
@@ -41,12 +41,61 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
   const [processandoOcr, setProcessandoOcr] = useState(false);
   const [abaMobile, setAbaMobile] = useState<'editor' | 'preview'>('editor');
 
-  // Evita re-renderizar o PDF imediatamente ao abrir o documento antes de qualquer edição
+  // Referências para controlar debounce independente de auto-save e preview sem conflito
   const carregadoInicialRef = useRef(false);
+  const ultimoMarkdownSalvoRef = useRef('');
+  const ultimoMarkdownRenderizadoRef = useRef('');
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const versaoRenderRef = useRef(0);
 
-  /** Carrega documento, blocos limpos e o PDF original no visor */
+  /** Solicita ao back-end o PDF atualizado em segundo plano, cancelando requisições antigas */
+  const renderizarPdfAtualizado = useCallback(
+    async (
+      docAtual: DocumentoLocal,
+      markdownSerializado: string,
+      listaAssets: AssetLocal[]
+    ) => {
+      // Cancela qualquer exportação anterior ainda em andamento para evitar race condition
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const versaoAtual = ++versaoRenderRef.current;
+      setAtualizandoPdf(true);
+
+      try {
+        const { blob } = await exportarMarkdownParaPdf(
+          docAtual.filename,
+          markdownSerializado,
+          listaAssets,
+          docAtual.originalPdfBlob,
+          docAtual.blocks,
+          controller.signal
+        );
+
+        // Só aplica o resultado se esta ainda for a renderização mais recente
+        if (versaoAtual === versaoRenderRef.current && blob.type === 'application/pdf') {
+          ultimoMarkdownRenderizadoRef.current = markdownSerializado;
+          setPdfRenderizado(blob);
+        }
+      } catch (erro) {
+        // Ignora cancelamentos intencionais e mantém o último PDF visível em caso de instabilidade
+        if (erro instanceof DOMException && erro.name === 'AbortError') {
+          return;
+        }
+      } finally {
+        if (versaoAtual === versaoRenderRef.current) {
+          setAtualizandoPdf(false);
+        }
+      }
+    },
+    []
+  );
+
+  /** Carrega documento, blocos limpos e o PDF inicial no visor */
   useEffect(() => {
     carregadoInicialRef.current = false;
+    abortControllerRef.current?.abort();
 
     Promise.all([obterDocumentoPorId(docId), listarAssetsDoDocumento(docId)]).then(
       ([doc, listaAssets]) => {
@@ -54,40 +103,37 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
           onVoltar();
           return;
         }
+        const blocosIniciais = extrairBlocosLimpos(doc.markdown, doc.blocks);
+        const markdownInicial = serializarBlocosParaApi(blocosIniciais);
+
         setDocumento(doc);
         setAssets(listaAssets);
-        setBlocos(extrairBlocosLimpos(doc.markdown, doc.blocks));
+        setBlocos(blocosIniciais);
         setPdfRenderizado(doc.originalPdfBlob);
+
+        ultimoMarkdownSalvoRef.current = markdownInicial;
+        ultimoMarkdownRenderizadoRef.current = markdownInicial;
         carregadoInicialRef.current = true;
+
+        // Se o documento reaberto já possui edições salvas em relação aos blocos originais,
+        // sincroniza o PDF em segundo plano automaticamente sem bloquear a tela.
+        const possuiEdicoesSalvas =
+          Boolean(doc.blocks?.length) &&
+          blocosIniciais.some((b) => {
+            const blocoOrig = doc.blocks?.find((orig) => orig.id === b.id);
+            return blocoOrig && b.conteudo.trim() !== blocoOrig.original_markdown.trim();
+          });
+
+        if (possuiEdicoesSalvas) {
+          renderizarPdfAtualizado(doc, markdownInicial, listaAssets);
+        }
       }
     );
-  }, [docId, onVoltar]);
 
-  /** Solicita ao back-end o PDF atualizado com Patching In-Place para exibir no visor */
-  const renderizarPdfAtualizado = useCallback(
-    async (docAtual: DocumentoLocal, blocosAtuais: BlocoEditavel[]) => {
-      setAtualizandoPdf(true);
-      try {
-        const markdownSerializado = serializarBlocosParaApi(blocosAtuais);
-        const { blob } = await exportarMarkdownParaPdf(
-          docAtual.filename,
-          markdownSerializado,
-          assets,
-          docAtual.originalPdfBlob,
-          docAtual.blocks
-        );
-        // Só atualiza o visor se a resposta for um PDF válido (no modo mock retorna .md)
-        if (blob.type === 'application/pdf') {
-          setPdfRenderizado(blob);
-        }
-      } catch {
-        // Mantém o último PDF renderizado visível em caso de instabilidade de rede
-      } finally {
-        setAtualizandoPdf(false);
-      }
-    },
-    [assets]
-  );
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, [docId, onVoltar, renderizarPdfAtualizado]);
 
   /** Atualiza o conteúdo de um único bloco editável na interface */
   const handleAlterarBloco = (blocoId: string, novoConteudo: string) => {
@@ -97,33 +143,43 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
   };
 
   /**
-   * Auto-save no IndexedDB (300 ms) + re-renderização automática do PDF real (900 ms)
-   * sempre que o usuário edita qualquer bloco.
+   * Auto-save no IndexedDB (300 ms) — isolado do preview para nunca cancelar o timer do PDF.
    */
   useEffect(() => {
     if (!documento || !carregadoInicialRef.current) return;
 
     const markdownSerializado = serializarBlocosParaApi(blocos);
-    if (markdownSerializado === documento.markdown) return;
+    if (markdownSerializado === ultimoMarkdownSalvoRef.current) return;
 
     setSalvando(true);
     const timerSave = setTimeout(async () => {
       await atualizarMarkdownDocumento(documento.id, markdownSerializado);
-      setDocumento((anterior) =>
-        anterior ? { ...anterior, markdown: markdownSerializado } : anterior
-      );
+      ultimoMarkdownSalvoRef.current = markdownSerializado;
       setSalvando(false);
     }, 300);
 
-    const timerPreview = setTimeout(() => {
-      renderizarPdfAtualizado(documento, blocos);
-    }, 900);
-
     return () => {
       clearTimeout(timerSave);
+    };
+  }, [blocos, documento]);
+
+  /**
+   * Atualização automática e transparente do PDF em tempo real (500 ms após pausa na digitação).
+   */
+  useEffect(() => {
+    if (!documento || !carregadoInicialRef.current) return;
+
+    const markdownSerializado = serializarBlocosParaApi(blocos);
+    if (markdownSerializado === ultimoMarkdownRenderizadoRef.current) return;
+
+    const timerPreview = setTimeout(() => {
+      renderizarPdfAtualizado(documento, markdownSerializado, assets);
+    }, 500);
+
+    return () => {
       clearTimeout(timerPreview);
     };
-  }, [blocos, documento, renderizarPdfAtualizado]);
+  }, [blocos, documento, assets, renderizarPdfAtualizado]);
 
   const handleReprocessarOcr = async () => {
     if (!documento) return;
@@ -139,12 +195,25 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
     }
   };
 
-  /** Baixa o PDF já renderizado (ou gera sob demanda se ainda não foi atualizado) */
+  /** Baixa o PDF atualizado (reutiliza o Blob já renderizado se estiver sincronizado) */
   const handleDownloadPdf = async () => {
     if (!documento) return;
+    const markdownSerializado = serializarBlocosParaApi(blocos);
+    const nomeSaida = documento.filename.replace(/\.pdf$/i, '') + '-editado.pdf';
+
+    // Se o preview já está 100% atualizado com o último texto editado, faz download imediato
+    if (
+      pdfRenderizado &&
+      pdfRenderizado.type === 'application/pdf' &&
+      markdownSerializado === ultimoMarkdownRenderizadoRef.current &&
+      !atualizandoPdf
+    ) {
+      baixarBlobComoArquivo(pdfRenderizado, nomeSaida);
+      return;
+    }
+
     setExportando(true);
     try {
-      const markdownSerializado = serializarBlocosParaApi(blocos);
       const { blob, downloadName } = await exportarMarkdownParaPdf(
         documento.filename,
         markdownSerializado,
@@ -153,6 +222,7 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
         documento.blocks
       );
       if (blob.type === 'application/pdf') {
+        ultimoMarkdownRenderizadoRef.current = markdownSerializado;
         setPdfRenderizado(blob);
       }
       baixarBlobComoArquivo(blob, downloadName);
@@ -210,11 +280,7 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
             abaMobile === 'editor' ? 'workspace__painel--oculto-mobile' : ''
           }`}
         >
-          <PdfPreview
-            pdfBlob={pdfRenderizado}
-            atualizando={atualizandoPdf}
-            onAtualizarAgora={() => renderizarPdfAtualizado(documento, blocos)}
-          />
+          <PdfPreview pdfBlob={pdfRenderizado} atualizando={atualizandoPdf} />
         </div>
       </main>
 
