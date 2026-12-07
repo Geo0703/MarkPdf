@@ -1,4 +1,5 @@
 import base64
+import unicodedata
 import fitz
 from fastapi.testclient import TestClient
 from app.main import app
@@ -58,6 +59,9 @@ def test_patching_inplace_preserva_paginas_e_altera_so_bloco_editado() -> None:
 
     doc_final = fitz.open(stream=pdf_editado, filetype="pdf")
     assert len(doc_final) == 2
-    assert "Texto atualizado com fidelidade" in doc_final[0].get_text("text")
-    assert "Conteudo intocado da pagina dois" in doc_final[1].get_text("text")
+    # Normaliza NFKC para decompor eventuais ligaduras tipográficas (ex: ﬁ -> fi)
+    texto_p1 = unicodedata.normalize("NFKC", doc_final[0].get_text("text"))
+    texto_p2 = unicodedata.normalize("NFKC", doc_final[1].get_text("text"))
+    assert "Texto atualizado com fidelidade" in texto_p1
+    assert "Conteudo intocado da pagina dois" in texto_p2
     doc_final.close()
