@@ -1,9 +1,11 @@
+import base64
 import logging
 import re
 import unicodedata
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from app.schemas.pdf_schemas import ExportPdfRequest, ParsePdfResponse
 from app.services.pdf_builder import gerar_pdf_de_markdown
+from app.services.pdf_cache import cache_pdf_sessao
 from app.services.pdf_parser import processar_pdf
 
 logger = logging.getLogger(__name__)
@@ -59,9 +61,33 @@ async def parse_pdf(
 
 @router.post("/export")
 async def export_pdf(payload: ExportPdfRequest) -> Response:
-    """Gera um novo PDF formatado a partir do Markdown editado e assets de imagem."""
+    """
+    Gera o PDF atualizado a partir do Markdown editado.
+    Suporta cache de sessão por `pdf_cache_key`: se o cliente enviar apenas a chave e
+    o servidor tiver perdido o cache em memória (ex: reinício no Render), responde 410
+    com `PDF_CACHE_MISS` para que o front-end reenvie o Base64 automaticamente uma vez.
+    """
+    pdf_bytes_resolvidos: bytes | None = None
+
+    if payload.original_pdf_base64:
+        try:
+            pdf_bytes_resolvidos = base64.b64decode(payload.original_pdf_base64)
+        except Exception as erro:
+            raise HTTPException(
+                status_code=400, detail="PDF original em Base64 inválido."
+            ) from erro
+
+        if payload.pdf_cache_key:
+            cache_pdf_sessao.salvar(payload.pdf_cache_key, pdf_bytes_resolvidos)
+    elif payload.pdf_cache_key and payload.blocks:
+        pdf_bytes_resolvidos = cache_pdf_sessao.obter(payload.pdf_cache_key)
+        if pdf_bytes_resolvidos is None:
+            raise HTTPException(status_code=410, detail="PDF_CACHE_MISS")
+
     try:
-        pdf_bytes = gerar_pdf_de_markdown(payload)
+        pdf_bytes = gerar_pdf_de_markdown(
+            payload, pdf_bytes_override=pdf_bytes_resolvidos
+        )
     except Exception as erro:
         logger.exception("Falha ao exportar PDF '%s'", payload.filename)
         raise HTTPException(

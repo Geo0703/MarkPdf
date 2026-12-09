@@ -178,3 +178,80 @@ def test_endpoint_export_aceita_nome_unicode_e_retorna_pdf() -> None:
     assert resposta.status_code == 200
     assert resposta.headers["content-type"] == "application/pdf"
     assert resposta.content.startswith(b"%PDF")
+
+
+def test_export_com_cache_de_sessao_e_modo_preview() -> None:
+    """
+    Valida que, após a primeira requisição popular o cache de sessão com `pdf_cache_key`,
+    as edições seguintes em modo `preview=True` funcionam sem reenviar `original_pdf_base64`.
+    """
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_text((72, 100), "Versao um do contrato", fontsize=12)
+    pdf_original = doc.tobytes()
+    doc.close()
+
+    parsed = processar_pdf(pdf_original, "contrato.pdf")
+    chave_cache = "sha256-teste-cache-sessao-01"
+    blocos_dump = [b.model_dump() for b in parsed.blocks]
+
+    # 1ª requisição: envia Base64 + chave para popular o cache
+    resp_inicial = client.post(
+        "/api/pdf/export",
+        json={
+            "filename": "contrato-editado.pdf",
+            "markdown": parsed.markdown.replace("Versao um do contrato", "Versao dois"),
+            "original_pdf_base64": base64.b64encode(pdf_original).decode("ascii"),
+            "pdf_cache_key": chave_cache,
+            "preview": True,
+            "blocks": blocos_dump,
+        },
+    )
+    assert resp_inicial.status_code == 200
+
+    # 2ª requisição: envia somente a chave do cache (sem original_pdf_base64)
+    resp_cache = client.post(
+        "/api/pdf/export",
+        json={
+            "filename": "contrato-editado.pdf",
+            "markdown": parsed.markdown.replace("Versao um do contrato", "Versao tres em cache"),
+            "pdf_cache_key": chave_cache,
+            "preview": True,
+            "blocks": blocos_dump,
+        },
+    )
+    assert resp_cache.status_code == 200
+    doc_final = fitz.open(stream=resp_cache.content, filetype="pdf")
+    texto_final = unicodedata.normalize("NFKC", doc_final[0].get_text("text"))
+    assert "Versao tres em cache" in texto_final
+    doc_final.close()
+
+
+def test_export_cache_miss_retorna_410() -> None:
+    """
+    Garante que uma chave ausente no cache de sessão retorne HTTP 410 (`PDF_CACHE_MISS`)
+    para que o front-end reenvie o Base64 de forma transparente.
+    """
+    resposta = client.post(
+        "/api/pdf/export",
+        json={
+            "filename": "inexistente.pdf",
+            "markdown": "<!-- block:p1-b1 -->\nTexto",
+            "pdf_cache_key": "chave-inexistente-no-servidor",
+            "preview": True,
+            "blocks": [
+                {
+                    "id": "p1-b1",
+                    "page": 1,
+                    "bbox": [72.0, 90.0, 300.0, 110.0],
+                    "font_size": 12.0,
+                    "font_family": "sans-serif",
+                    "color": "#111111",
+                    "align": "left",
+                    "original_markdown": "Texto",
+                }
+            ],
+        },
+    )
+    assert resposta.status_code == 410
+    assert resposta.json()["detail"] == "PDF_CACHE_MISS"
