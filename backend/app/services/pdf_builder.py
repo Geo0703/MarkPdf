@@ -446,16 +446,25 @@ def _aplicar_reflow_e_paginacao_pagina(
                 cursor_y += altura_parte + 2.0
 
 
-def aplicar_patch_pdf_original(payload: ExportPdfRequest) -> bytes:
+def aplicar_patch_pdf_original(
+    payload: ExportPdfRequest,
+    pdf_bytes_override: bytes | None = None,
+) -> bytes:
     """
     Aplica Patching In-Place com Reflow Dinâmico e Paginação Automática no PDF original:
     - Páginas sem edição permanecem 100% intocadas.
     - Blocos editados que cabem no espaço original usam Patching In-Place cirúrgico.
     - Blocos que crescem além da caixa original expandem dinamicamente, empurrando os
       blocos subsequentes para baixo e criando páginas de continuação quando necessário.
+    - Em modo `preview=True`, serializa sem garbage collection/recompactação pesada para
+      reduzir latência na atualização em tempo real.
     """
-    assert payload.original_pdf_base64 is not None
-    pdf_bytes = base64.b64decode(payload.original_pdf_base64)
+    if pdf_bytes_override is not None:
+        pdf_bytes = pdf_bytes_override
+    else:
+        assert payload.original_pdf_base64 is not None
+        pdf_bytes = base64.b64decode(payload.original_pdf_base64)
+
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     total_paginas_original = len(doc)
 
@@ -534,20 +543,28 @@ def aplicar_patch_pdf_original(payload: ExportPdfRequest) -> bytes:
                 md_parser=md_parser,
             )
 
-    saida = doc.tobytes(garbage=3, deflate=True)
+    # Modo preview evita garbage collection e recompactação pesada (muito mais rápido no Render)
+    if payload.preview:
+        saida = doc.tobytes(garbage=0, deflate=False)
+    else:
+        saida = doc.tobytes(garbage=3, deflate=True)
+
     doc.close()
     return saida
 
 
-def gerar_pdf_de_markdown(payload: ExportPdfRequest) -> bytes:
+def gerar_pdf_de_markdown(
+    payload: ExportPdfRequest,
+    pdf_bytes_override: bytes | None = None,
+) -> bytes:
     """
     Ponto de entrada da exportação:
-    - Usa Patching In-Place com Reflow Dinâmico sempre que o PDF original e os
-      blocos mapeados forem enviados.
+    - Usa Patching In-Place com Reflow Dinâmico sempre que o PDF original (via Base64 ou
+      cache de sessão) e os blocos mapeados forem enviados.
     - Caso contrário, gera um PDF limpo via WeasyPrint.
     """
-    if payload.original_pdf_base64 and payload.blocks:
-        return aplicar_patch_pdf_original(payload)
+    if (pdf_bytes_override is not None or payload.original_pdf_base64) and payload.blocks:
+        return aplicar_patch_pdf_original(payload, pdf_bytes_override=pdf_bytes_override)
 
     md_parser = MarkdownIt("commonmark", {"breaks": True, "html": False}).enable("table")
     markdown_limpo = REGEX_MARCADOR_BLOCO.sub("", payload.markdown)

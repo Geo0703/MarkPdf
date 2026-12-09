@@ -62,20 +62,22 @@ class ExportOptions(BaseModel):
 class ExportPdfRequest(BaseModel):
     """
     Payload recebido no endpoint POST /api/pdf/export.
-    Quando `original_pdf_base64` e `blocks` são informados, aplica Patching In-Place
-    diretamente no PDF original (fidelidade ~100% na diagramação).
-    Caso contrário, usa o fallback WeasyPrint.
+    Quando `original_pdf_base64` (ou `pdf_cache_key` em cache) e `blocks` são informados,
+    aplica Patching In-Place com Reflow Dinâmico diretamente no PDF original.
+    Quando `preview=True`, prioriza baixa latência (sem garbage collection/recompactação pesada).
     """
     filename: str
     markdown: str
     assets: list[ExportAssetInput] = Field(default_factory=list)
     options: ExportOptions = Field(default_factory=ExportOptions)
     original_pdf_base64: str | None = None
+    pdf_cache_key: str | None = None
+    preview: bool = False
     blocks: list[BlocoLayout] = Field(default_factory=list)
 
 
 class OutlineRequest(BaseModel):
-    """Payload para extrair somente o índice de seções (Skill IA — economia de tokens)."""
+    """Payload para extrair somente o índice de seções (Skill IA - economia de tokens)."""
     markdown: str
 
 
