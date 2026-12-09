@@ -48,7 +48,7 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
   const abortControllerRef = useRef<AbortController | null>(null);
   const versaoRenderRef = useRef(0);
 
-  /** Solicita ao back-end o PDF atualizado em segundo plano, cancelando requisições antigas */
+  /** Solicita ao back-end o PDF rápido (`preview=true`) em segundo plano, cancelando requisições antigas */
   const renderizarPdfAtualizado = useCallback(
     async (
       docAtual: DocumentoLocal,
@@ -70,7 +70,8 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
           listaAssets,
           docAtual.originalPdfBlob,
           docAtual.blocks,
-          controller.signal
+          controller.signal,
+          true // Modo preview: serialização rápida + cache de sessão no servidor
         );
 
         // Só aplica o resultado se esta ainda for a renderização mais recente
@@ -164,7 +165,7 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
   }, [blocos, documento]);
 
   /**
-   * Atualização automática e transparente do PDF em tempo real (500 ms após pausa na digitação).
+   * Atualização automática e transparente do PDF em tempo real (350 ms após pausa na digitação).
    */
   useEffect(() => {
     if (!documento || !carregadoInicialRef.current) return;
@@ -174,7 +175,7 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
 
     const timerPreview = setTimeout(() => {
       renderizarPdfAtualizado(documento, markdownSerializado, assets);
-    }, 500);
+    }, 350);
 
     return () => {
       clearTimeout(timerPreview);
@@ -195,31 +196,20 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
     }
   };
 
-  /** Baixa o PDF atualizado (reutiliza o Blob já renderizado se estiver sincronizado) */
+  /** Baixa o PDF final compactado (`preview=false` -> garbage=3, deflate=True) */
   const handleDownloadPdf = async () => {
     if (!documento) return;
-    const markdownSerializado = serializarBlocosParaApi(blocos);
-    const nomeSaida = documento.filename.replace(/\.pdf$/i, '') + '-editado.pdf';
-
-    // Se o preview já está 100% atualizado com o último texto editado, faz download imediato
-    if (
-      pdfRenderizado &&
-      pdfRenderizado.type === 'application/pdf' &&
-      markdownSerializado === ultimoMarkdownRenderizadoRef.current &&
-      !atualizandoPdf
-    ) {
-      baixarBlobComoArquivo(pdfRenderizado, nomeSaida);
-      return;
-    }
-
     setExportando(true);
     try {
+      const markdownSerializado = serializarBlocosParaApi(blocos);
       const { blob, downloadName } = await exportarMarkdownParaPdf(
         documento.filename,
         markdownSerializado,
         assets,
         documento.originalPdfBlob,
-        documento.blocks
+        documento.blocks,
+        undefined,
+        false // Exportação final compactada para download
       );
       if (blob.type === 'application/pdf') {
         ultimoMarkdownRenderizadoRef.current = markdownSerializado;
