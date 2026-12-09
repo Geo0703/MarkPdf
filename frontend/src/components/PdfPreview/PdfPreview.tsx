@@ -17,11 +17,39 @@ interface PdfPreviewProps {
 const ZOOM_MIN = 0.7;
 const ZOOM_MAX = 2.0;
 const ZOOM_PASSO = 0.15;
+// Limite de DPR equilibrado entre nitidez e velocidade de desenho no canvas (desktop e mobile)
+const MAX_DPR_PREVIEW = 1.5;
+
+/**
+ * Calcula a ordem de renderização priorizando as páginas mais próximas da área visível
+ * atual no viewport, para que o usuário veja a mudança imediatamente mesmo em PDFs longos.
+ */
+function ordenarPaginasPorVisibilidade(
+  totalPaginas: number,
+  viewportEl: HTMLDivElement | null,
+  containerEl: HTMLDivElement | null
+): number[] {
+  const todas = Array.from({ length: totalPaginas }, (_, idx) => idx + 1);
+  if (!viewportEl || !containerEl || containerEl.children.length === 0) {
+    return todas;
+  }
+
+  const centroViewport = viewportEl.scrollTop + viewportEl.clientHeight / 2;
+  const distancias = todas.map((numPagina) => {
+    const el = containerEl.children[numPagina - 1] as HTMLElement | undefined;
+    if (!el) return { numPagina, dist: Number.MAX_SAFE_INTEGER };
+    const centroEl = el.offsetTop + el.offsetHeight / 2;
+    return { numPagina, dist: Math.abs(centroEl - centroViewport) };
+  });
+
+  distancias.sort((a, b) => a.dist - b.dist);
+  return distancias.map((item) => item.numPagina);
+}
 
 /**
  * Visor do PDF real renderizado via PDF.js em `<canvas>`:
  * - Funciona nativamente no celular (iOS/Android) e no desktop sem depender de `<iframe>`.
- * - Usa renderização offscreen (double-buffering) para atualizar o PDF de forma imperceptível,
+ * - Prioriza a página visível no viewport e troca cada `<canvas>` in-place (double-buffering),
  *   sem piscadas e mantendo exatamente a posição de rolagem do usuário.
  */
 export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
@@ -74,8 +102,8 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
   }, []);
 
   /**
-   * Renderiza todas as páginas do PDF em canvases offscreen e realiza a troca atômica
-   * no DOM preservando `scrollTop` e `scrollLeft` — atualização totalmente transparente.
+   * Renderiza página a página priorizando a área visível atual e faz a troca atômica
+   * de cada `<canvas>` via double-buffering (zero piscada e scroll preservado).
    */
   useEffect(() => {
     if (!pdfBlob || larguraViewport <= 0) return;
@@ -94,10 +122,47 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
         pdfDoc = await loadingTask.promise;
         if (cancelado || idRenderAtual !== idRenderRef.current) return;
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-        const fragmento = document.createDocumentFragment();
+        const container = paginasContainerRef.current;
+        const viewportEl = viewportRef.current;
+        if (!container || !viewportEl) return;
 
-        for (let numPagina = 1; numPagina <= pdfDoc.numPages; numPagina++) {
+        const total = pdfDoc.numPages;
+        const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR_PREVIEW);
+
+        // Garante exatamente `total` wrappers de página reutilizando os existentes (sem desmontar DOM)
+        while (container.children.length > total) {
+          container.lastElementChild?.remove();
+        }
+        for (let idx = container.children.length; idx < total; idx++) {
+          const wrapper = document.createElement('div');
+          wrapper.className = 'pdf-preview__pagina';
+
+          const canvas = document.createElement('canvas');
+          canvas.className = 'pdf-preview__canvas';
+          wrapper.appendChild(canvas);
+
+          const legenda = document.createElement('span');
+          legenda.className = 'pdf-preview__numero-pagina';
+          wrapper.appendChild(legenda);
+
+          container.appendChild(wrapper);
+        }
+
+        // Atualiza legendas de contagem (ex: caso paginação automática tenha adicionado página)
+        for (let idx = 0; idx < total; idx++) {
+          const legenda = container.children[idx]?.querySelector('.pdf-preview__numero-pagina');
+          if (legenda) {
+            legenda.textContent = `Página ${idx + 1} de ${total}`;
+          }
+        }
+
+        setTotalPaginas(total);
+        setErroRender(null);
+
+        // Renderiza primeiro a página visível no scroll atual, depois as demais em segundo plano
+        const ordemRender = ordenarPaginasPorVisibilidade(total, viewportEl, container);
+
+        for (const numPagina of ordemRender) {
           const pagina = await pdfDoc.getPage(numPagina);
           if (cancelado || idRenderAtual !== idRenderRef.current) return;
 
@@ -106,54 +171,43 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
           const viewportCss = pagina.getViewport({ scale: escalaAjuste });
           const viewportHiDpi = pagina.getViewport({ scale: escalaAjuste * dpr });
 
-          // Cria canvas offscreen com nitidez HiDPI/Retina
-          const canvas = document.createElement('canvas');
-          canvas.className = 'pdf-preview__canvas';
-          canvas.width = Math.floor(viewportHiDpi.width);
-          canvas.height = Math.floor(viewportHiDpi.height);
-          canvas.style.width = `${Math.floor(viewportCss.width)}px`;
-          canvas.style.height = `${Math.floor(viewportCss.height)}px`;
+          // Renderiza primeiro em canvas offscreen para evitar qualquer piscada na tela
+          const offscreen = document.createElement('canvas');
+          offscreen.width = Math.floor(viewportHiDpi.width);
+          offscreen.height = Math.floor(viewportHiDpi.height);
+          const ctxOffscreen = offscreen.getContext('2d');
 
-          const contexto = canvas.getContext('2d');
-          if (contexto) {
+          if (ctxOffscreen) {
             await pagina.render({
-              canvasContext: contexto,
+              canvasContext: ctxOffscreen,
               viewport: viewportHiDpi,
             }).promise;
           }
 
           if (cancelado || idRenderAtual !== idRenderRef.current) return;
 
-          const wrapperPagina = document.createElement('div');
-          wrapperPagina.className = 'pdf-preview__pagina';
-          wrapperPagina.appendChild(canvas);
+          const wrapper = container.children[numPagina - 1];
+          const canvasVisivel = wrapper?.querySelector('canvas');
+          if (canvasVisivel) {
+            const scrollTopAnterior = viewportEl.scrollTop;
+            const scrollLeftAnterior = viewportEl.scrollLeft;
 
-          const legenda = document.createElement('span');
-          legenda.className = 'pdf-preview__numero-pagina';
-          legenda.textContent = `Página ${numPagina} de ${pdfDoc.numPages}`;
-          wrapperPagina.appendChild(legenda);
+            canvasVisivel.width = offscreen.width;
+            canvasVisivel.height = offscreen.height;
+            canvasVisivel.style.width = `${Math.floor(viewportCss.width)}px`;
+            canvasVisivel.style.height = `${Math.floor(viewportCss.height)}px`;
 
-          fragmento.appendChild(wrapperPagina);
+            const ctxVisivel = canvasVisivel.getContext('2d');
+            if (ctxVisivel) {
+              ctxVisivel.drawImage(offscreen, 0, 0);
+            }
+
+            viewportEl.scrollTop = scrollTopAnterior;
+            viewportEl.scrollLeft = scrollLeftAnterior;
+          }
+
+          setCarregandoInicial(false);
         }
-
-        if (cancelado || idRenderAtual !== idRenderRef.current) return;
-
-        // Troca atômica preservando a posição exata de rolagem do usuário
-        const container = paginasContainerRef.current;
-        const viewportEl = viewportRef.current;
-        if (container && viewportEl) {
-          const scrollTopAnterior = viewportEl.scrollTop;
-          const scrollLeftAnterior = viewportEl.scrollLeft;
-
-          container.replaceChildren(fragmento);
-
-          viewportEl.scrollTop = scrollTopAnterior;
-          viewportEl.scrollLeft = scrollLeftAnterior;
-        }
-
-        setTotalPaginas(pdfDoc.numPages);
-        setErroRender(null);
-        setCarregandoInicial(false);
       } catch {
         if (!cancelado && idRenderAtual === idRenderRef.current) {
           setErroRender('Não foi possível renderizar o PDF inline. Use o botão "Abrir".');
