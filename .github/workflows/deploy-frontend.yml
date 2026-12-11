@@ -18,10 +18,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  # Job 1: instala dependências, valida testes, gera dist/ e envia o artefato do Pages
+  build:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -57,10 +55,19 @@ jobs:
         uses: actions/configure-pages@v5
 
       - name: Enviar artefato do build
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v4
         with:
           path: frontend/dist
 
+  # Job 2: publica o artefato finalizado em ambiente separado (evita race condition e conflito em re-runs)
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
       - name: Publicar no GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
