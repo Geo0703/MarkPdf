@@ -59,7 +59,6 @@ def test_patching_inplace_preserva_paginas_e_altera_so_bloco_editado() -> None:
 
     doc_final = fitz.open(stream=pdf_editado, filetype="pdf")
     assert len(doc_final) == 2
-    # Normaliza NFKC para decompor eventuais ligaduras tipográficas (ex: fi -> fi)
     texto_p1 = unicodedata.normalize("NFKC", doc_final[0].get_text("text"))
     texto_p2 = unicodedata.normalize("NFKC", doc_final[1].get_text("text"))
     assert "Texto atualizado com fidelidade" in texto_p1
@@ -106,10 +105,81 @@ def test_reflow_dinamico_empurra_bloco_subsequente_sem_truncar() -> None:
     assert "Linha expandida numero 8" in texto_completo
     assert "Segundo bloco que deve descer" in texto_completo
 
-    # Confirma que o segundo bloco foi empurrado para baixo em relação à posição original
     ocorrencias = doc_final[0].search_for("Segundo bloco que deve descer")
     assert ocorrencias, "Segundo bloco deveria permanecer visível após o reflow."
     assert ocorrencias[0].y0 > y0_segundo_original + 40.0
+    doc_final.close()
+
+
+def test_reflow_absorve_folga_sem_mover_secao_distante() -> None:
+    """
+    Garante que um pequeno crescimento (ex: 1 para 2 linhas) empurra apenas o bloco
+    imediatamente colidido e preserva intocadas as seções distantes abaixo.
+    """
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_text((72, 90), "Linha curta inicial.", fontsize=11)
+    p1.insert_text((72, 112), "Paragrafo logo abaixo.", fontsize=11)
+    p1.insert_text((72, 320), "Secao distante que nao deve se mover.", fontsize=12)
+    pdf_original = doc.tobytes()
+    doc.close()
+
+    parsed = processar_pdf(pdf_original, "folga.pdf")
+    ocorrencia_orig = fitz.open(stream=pdf_original, filetype="pdf")[0].search_for(
+        "Secao distante que nao deve se mover."
+    )[0]
+
+    frase_2_linhas = (
+        "Esta linha era curta mas agora tem duas linhas completas para testar a absorcao "
+        "de espaco em branco sem empurrar secoes distantes."
+    )
+    markdown_editado = parsed.markdown.replace("Linha curta inicial.", frase_2_linhas)
+
+    pdf_editado = aplicar_patch_pdf_original(
+        ExportPdfRequest(
+            filename="folga-editado.pdf",
+            markdown=markdown_editado,
+            original_pdf_base64=base64.b64encode(pdf_original).decode("ascii"),
+            blocks=parsed.blocks,
+        )
+    )
+
+    doc_final = fitz.open(stream=pdf_editado, filetype="pdf")
+    assert len(doc_final) == 1
+    ocorrencia_nova = doc_final[0].search_for("Secao distante que nao deve se mover.")[0]
+    assert abs(ocorrencia_nova.y0 - ocorrencia_orig.y0) < 1.0
+    doc_final.close()
+
+
+def test_lista_numerada_isolada_preserva_numero_dois() -> None:
+    """
+    Garante que editar um bloco de item numerado isolado (`2. ...`) preserva o número `2.`
+    em vez de reiniciar para `1.` no `insert_htmlbox`.
+    """
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_text((72, 90), "1. Primeiro item numerado.", fontsize=11)
+    p1.insert_text((72, 115), "2. Segundo item numerado.", fontsize=11)
+    pdf_original = doc.tobytes()
+    doc.close()
+
+    parsed = processar_pdf(pdf_original, "lista.pdf")
+    markdown_editado = parsed.markdown.replace(
+        "2. Segundo item numerado.", "2. Segundo item revisado com sucesso."
+    )
+
+    pdf_editado = aplicar_patch_pdf_original(
+        ExportPdfRequest(
+            filename="lista-editado.pdf",
+            markdown=markdown_editado,
+            original_pdf_base64=base64.b64encode(pdf_original).decode("ascii"),
+            blocks=parsed.blocks,
+        )
+    )
+
+    doc_final = fitz.open(stream=pdf_editado, filetype="pdf")
+    texto = unicodedata.normalize("NFKC", doc_final[0].get_text("text"))
+    assert "2. Segundo item revisado com sucesso." in texto
     doc_final.close()
 
 
@@ -195,7 +265,6 @@ def test_export_com_cache_de_sessao_e_modo_preview() -> None:
     chave_cache = "sha256-teste-cache-sessao-01"
     blocos_dump = [b.model_dump() for b in parsed.blocks]
 
-    # 1ª requisição: envia Base64 + chave para popular o cache
     resp_inicial = client.post(
         "/api/pdf/export",
         json={
@@ -209,7 +278,6 @@ def test_export_com_cache_de_sessao_e_modo_preview() -> None:
     )
     assert resp_inicial.status_code == 200
 
-    # 2ª requisição: envia somente a chave do cache (sem original_pdf_base64)
     resp_cache = client.post(
         "/api/pdf/export",
         json={
