@@ -5,7 +5,11 @@ import pytest
 from fastapi.testclient import TestClient
 from app.main import app
 from app.schemas.pdf_schemas import BlocoLayout, ExportPdfRequest
-from app.services.pdf_builder import _largura_segura_bloco, aplicar_patch_pdf_original
+from app.services.pdf_builder import (
+    _extrair_caixas_destaque,
+    _largura_segura_bloco,
+    aplicar_patch_pdf_original,
+)
 from app.services.pdf_parser import (
     _detectar_encoding_corrompido,
     _estimar_alinhamento,
@@ -444,3 +448,42 @@ def test_artigo_o_portugues_nao_vira_bullet() -> None:
     parsed = processar_pdf(pdf_bytes, "portugues-artigo-o.pdf")
     assert "- rodapé" not in parsed.markdown
     assert "o rodapé de numeração permanecem intactos." in parsed.markdown
+
+
+def test_caixa_destaque_acompanha_e_expande_com_texto() -> None:
+    """
+    Garante que uma caixa sombreada (callout card) que envolve blocos editados
+    expanda sua altura automaticamente para cobrir todas as novas linhas sem vazar texto.
+    """
+    doc = fitz.open()
+    p1 = doc.new_page(width=595, height=842)
+    # Desenha caixa sombreada cinza claro + barra esquerda azul
+    p1.draw_rect(fitz.Rect(50, 120, 540, 175), color=None, fill=(0.94, 0.96, 0.98))
+    p1.draw_rect(fitz.Rect(50, 120, 54, 175), color=None, fill=(0.12, 0.23, 0.37))
+    p1.insert_text((65, 140), "Bloco Sentinela 1", fontsize=11)
+    p1.insert_text((65, 160), "Linha interna inicial do card.", fontsize=11)
+    p1.insert_text((50, 210), "Secao abaixo do card.", fontsize=11)
+    pdf_original = doc.tobytes()
+    doc.close()
+
+    parsed = processar_pdf(pdf_original, "card-expansao.pdf")
+    expansao = "\n".join(
+        f"Linha expandida {i} dentro da caixa sombreada." for i in range(1, 6)
+    )
+    md_editado = parsed.markdown.replace("Linha interna inicial do card.", expansao)
+
+    pdf_editado = aplicar_patch_pdf_original(
+        ExportPdfRequest(
+            filename="card-expansao-editado.pdf",
+            markdown=md_editado,
+            original_pdf_base64=base64.b64encode(pdf_original).decode("ascii"),
+            blocks=parsed.blocks,
+        )
+    )
+
+    doc_final = fitz.open(stream=pdf_editado, filetype="pdf")
+    caixas_finais = _extrair_caixas_destaque(doc_final[0])
+    assert caixas_finais, "A caixa sombreada deve ser redesenhada acompanhando o texto."
+    assert max(c.y1 for c in caixas_finais) > 195.0, "A caixa deve crescer para comportar as novas linhas."
+    assert "Secao abaixo do card." in doc_final[0].get_text("text")
+    doc_final.close()
