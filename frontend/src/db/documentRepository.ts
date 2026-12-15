@@ -1,5 +1,15 @@
-import { db, type AssetLocal, type DocumentoLocal } from './database';
+import {
+  db,
+  type AssetLocal,
+  type DocumentoLocal,
+  type OverlayItem,
+  type SnapshotLocal,
+  type TemaMarkdownPdf,
+} from './database';
 import type { ParsePdfResponse } from '../services/api';
+
+/** Limite máximo de snapshots mantidos por documento (RN-07.2) */
+const MAX_SNAPSHOTS_POR_DOCUMENTO = 20;
 
 /**
  * Lista todos os documentos salvos localmente, do mais recente para o mais antigo.
@@ -33,6 +43,19 @@ export async function atualizarMarkdownDocumento(docId: string, markdown: string
 }
 
 /**
+ * Atualiza campos arbitrários do documento (tema, tamanho de página, overlays ou PDF transformado).
+ */
+export async function atualizarDocumentoLocal(
+  docId: string,
+  alteracoes: Partial<DocumentoLocal>
+): Promise<void> {
+  await db.documents.update(docId, {
+    ...alteracoes,
+    updatedAt: Date.now(),
+  });
+}
+
+/**
  * Salva um PDF recém-convertido junto com seus blocos de layout e imagens em uma transação.
  */
 export async function salvarDocumentoConvertido(
@@ -46,10 +69,12 @@ export async function salvarDocumentoConvertido(
     id,
     filename: resultadoParse.filename || arquivoOriginal.name,
     extractionMode: resultadoParse.extraction_mode,
+    originMode: 'pdf_patch',
     pageCount: resultadoParse.page_count,
     markdown: resultadoParse.markdown,
     sections: resultadoParse.sections,
     blocks: resultadoParse.blocks ?? [],
+    overlays: [],
     originalPdfBlob: arquivoOriginal,
     createdAt: agora,
     updatedAt: agora,
@@ -74,11 +99,107 @@ export async function salvarDocumentoConvertido(
 }
 
 /**
- * Remove um documento do histórico e limpa todas as imagens vinculadas a ele.
+ * Cria um novo documento nativo em Markdown para conversão com temas visuais (RF-02).
+ */
+export async function criarDocumentoMarkdownNativo(
+  filename: string,
+  markdownInicial: string,
+  theme: TemaMarkdownPdf = 'corporativo',
+  pageSize: 'A4' | 'Letter' = 'A4'
+): Promise<DocumentoLocal> {
+  const agora = Date.now();
+  const id = crypto.randomUUID();
+  const nomePdf = filename.replace(/\.(md|markdown)$/i, '').replace(/\.pdf$/i, '') + '.pdf';
+
+  const novoDocumento: DocumentoLocal = {
+    id,
+    filename: nomePdf,
+    extractionMode: 'native_text',
+    originMode: 'markdown_native',
+    theme,
+    pageSize,
+    pageCount: 1,
+    markdown: markdownInicial,
+    sections: [],
+    blocks: [],
+    overlays: [],
+    originalPdfBlob: new Blob([], { type: 'application/pdf' }),
+    createdAt: agora,
+    updatedAt: agora,
+  };
+
+  await db.documents.add(novoDocumento);
+  return novoDocumento;
+}
+
+/**
+ * Salva um snapshot local (automático ou marco manual) aplicando a política FIFO
+ * de no máximo 20 snapshots por documento, preservando os marcos manuais (RN-07.2).
+ */
+export async function salvarSnapshot(
+  docId: string,
+  markdown: string,
+  label: string,
+  isManual: boolean,
+  overlays?: OverlayItem[]
+): Promise<SnapshotLocal> {
+  const snapshot: SnapshotLocal = {
+    id: crypto.randomUUID(),
+    docId,
+    label,
+    isManual,
+    markdown,
+    overlays: overlays ? [...overlays] : undefined,
+    createdAt: Date.now(),
+  };
+
+  await db.transaction('rw', db.snapshots, async () => {
+    await db.snapshots.add(snapshot);
+
+    const todos = await db.snapshots.where('docId').equals(docId).sortBy('createdAt');
+    if (todos.length > MAX_SNAPSHOTS_POR_DOCUMENTO) {
+      const excedente = todos.length - MAX_SNAPSHOTS_POR_DOCUMENTO;
+      // Prioriza remover snapshots automáticos mais antigos, preservando marcos manuais
+      const candidatosAuto = todos.filter((s) => !s.isManual);
+      const paraRemover = candidatosAuto.slice(0, excedente).map((s) => s.id);
+
+      // Se ainda exceder (mais de 20 manuais), remove os mais antigos restantes
+      if (paraRemover.length < excedente) {
+        const restantes = todos
+          .filter((s) => !paraRemover.includes(s.id))
+          .slice(0, excedente - paraRemover.length)
+          .map((s) => s.id);
+        paraRemover.push(...restantes);
+      }
+
+      if (paraRemover.length > 0) {
+        await db.snapshots.bulkDelete(paraRemover);
+      }
+    }
+  });
+
+  return snapshot;
+}
+
+/** Lista todos os snapshots de um documento, do mais recente para o mais antigo (RF-07). */
+export async function listarSnapshots(docId: string): Promise<SnapshotLocal[]> {
+  const lista = await db.snapshots.where('docId').equals(docId).sortBy('createdAt');
+  return lista.reverse();
+}
+
+/** Remove um snapshot individual do histórico local. */
+export async function excluirSnapshot(snapshotId: string): Promise<void> {
+  await db.snapshots.delete(snapshotId);
+}
+
+/**
+ * Remove um documento do histórico e limpa em cascata todas as imagens (`assets`)
+ * e versões (`snapshots`) vinculadas em uma única transação (RN-07.4).
  */
 export async function excluirDocumento(docId: string): Promise<void> {
-  await db.transaction('rw', db.documents, db.assets, async () => {
+  await db.transaction('rw', db.documents, db.assets, db.snapshots, async () => {
     await db.assets.where('docId').equals(docId).delete();
+    await db.snapshots.where('docId').equals(docId).delete();
     await db.documents.delete(docId);
   });
 }

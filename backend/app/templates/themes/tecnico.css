@@ -1,0 +1,115 @@
+/* Tema Técnico — RF-02 (Markdown → PDF) */
+/* Ideal para especificações, RFCs, documentação de API e relatórios de engenharia */
+
+body {
+  font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif;
+  font-size: 10pt;
+  line-height: 1.56;
+  color: #0f172a;
+}
+
+h1, h2, h3, h4 {
+  font-weight: 700;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+h1 {
+  font-size: 18.5pt;
+  color: #0f172a;
+  margin: 0 0 10pt;
+  padding: 8pt 12pt;
+  background-color: #f1f5f9;
+  border-left: 4px solid #0284c7;
+}
+
+h2 {
+  font-size: 13pt;
+  color: #0369a1;
+  margin: 16pt 0 7pt;
+  border-bottom: 1px dashed #94a3b8;
+  padding-bottom: 2.5pt;
+}
+
+h3 {
+  font-size: 11pt;
+  color: #334155;
+  margin: 12pt 0 4pt;
+}
+
+p {
+  margin: 0 0 7pt;
+}
+
+ul, ol {
+  margin: 0 0 9pt;
+  padding-left: 17pt;
+}
+
+li {
+  margin-bottom: 2.5pt;
+}
+
+blockquote {
+  margin: 10pt 0;
+  padding: 7pt 11pt;
+  background-color: #f0f9ff;
+  border-left: 3px solid #0284c7;
+  color: #0c4a6e;
+  break-inside: avoid;
+}
+
+code {
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 8.8pt;
+  background-color: #e2e8f0;
+  color: #0f172a;
+  padding: 1pt 3.5pt;
+  border-radius: 3px;
+}
+
+pre {
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 8.6pt;
+  line-height: 1.45;
+  background-color: #0f172a;
+  color: #e2e8f0;
+  padding: 10pt 12pt;
+  border-radius: 5px;
+  margin: 9pt 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  break-inside: avoid;
+}
+
+pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 11pt 0;
+  font-size: 9pt;
+  break-inside: avoid;
+}
+
+th, td {
+  border: 1px solid #cbd5e1;
+  padding: 5pt 7pt;
+  text-align: left;
+}
+
+th {
+  background-color: #e2e8f0;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+hr {
+  border: none;
+  border-top: 1px solid #cbd5e1;
+  margin: 12pt 0;
+}

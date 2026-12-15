@@ -1,23 +1,40 @@
 import { useEffect, useRef, useState } from 'react';
-import { ExternalLink, ZoomIn, ZoomOut } from 'lucide-react';
+import { ExternalLink, Layers, Trash2, ZoomIn, ZoomOut } from 'lucide-react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import type { OverlayItem } from '../../db/database';
+import { PageOrganizer } from '../PageOrganizer/PageOrganizer';
 import './PdfPreview.css';
 
 // Configura o Web Worker do PDF.js empacotado localmente pelo Vite (funciona no GitHub Pages e PWA)
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface PdfPreviewProps {
-  /** Blob do PDF atual (original ao abrir, ou já com o Patching In-Place + Reflow aplicado) */
+  /** Blob do PDF atual (original ao abrir, ou já com o Patching In-Place / Tema aplicado) */
   pdfBlob: Blob | null;
   /** Indica se o back-end está gerando silenciosamente uma nova versão do PDF */
   atualizando: boolean;
+  /** Lista de overlays (assinaturas/imagens) posicionados em % sobre as páginas (RF-06) */
+  overlays?: OverlayItem[];
+  /** Atualiza posição/tamanho de um overlay em coordenadas percentuais (RN-06.1) */
+  onAtualizarOverlay?: (overlayId: string, parcial: Partial<OverlayItem>) => void;
+  /** Remove um overlay da página */
+  onRemoverOverlay?: (overlayId: string) => void;
+  /** Indica se a transformação estrutural de páginas está em andamento (RF-05) */
+  transformandoPaginas?: boolean;
+  /** Callback para aplicar reordenação, rotação, exclusão ou mesclagem de páginas (RF-05) */
+  onTransformarPaginas?: (
+    order: number[],
+    rotations: Record<number, number>,
+    mergeFiles: File[]
+  ) => Promise<void>;
+  /** Notifica o total de páginas detectado pelo PDF.js */
+  onTotalPaginasChange?: (total: number) => void;
 }
 
 const ZOOM_MIN = 0.7;
 const ZOOM_MAX = 2.0;
 const ZOOM_PASSO = 0.15;
-// Limite de DPR equilibrado entre nitidez e velocidade de desenho no canvas (desktop e mobile)
 const MAX_DPR_PREVIEW = 1.5;
 
 /**
@@ -49,16 +66,26 @@ function ordenarPaginasPorVisibilidade(
 /**
  * Visor do PDF real renderizado via PDF.js em `<canvas>`:
  * - Funciona nativamente no celular (iOS/Android) e no desktop sem depender de `<iframe>`.
- * - Prioriza a página visível no viewport e troca cada `<canvas>` in-place (double-buffering),
- *   sem piscadas e mantendo exatamente a posição de rolagem do usuário.
+ * - Integra a gaveta organizadora de páginas `.page-organizer` (RF-05).
+ * - Exibe camada de overlays (assinaturas/imagens) interativos com coordenadas em % (RF-06).
  */
-export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
+export function PdfPreview({
+  pdfBlob,
+  atualizando,
+  overlays = [],
+  onAtualizarOverlay,
+  onRemoverOverlay,
+  transformandoPaginas = false,
+  onTransformarPaginas,
+  onTotalPaginasChange,
+}: PdfPreviewProps) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [totalPaginas, setTotalPaginas] = useState<number>(0);
   const [zoom, setZoom] = useState<number>(1.0);
   const [larguraViewport, setLarguraViewport] = useState<number>(0);
   const [erroRender, setErroRender] = useState<string | null>(null);
   const [carregandoInicial, setCarregandoInicial] = useState<boolean>(true);
+  const [mostrarOrganizador, setMostrarOrganizador] = useState<boolean>(false);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const paginasContainerRef = useRef<HTMLDivElement | null>(null);
@@ -66,7 +93,7 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
 
   /** Mantém ObjectURL atualizado para o botão "Abrir em nova aba" */
   useEffect(() => {
-    if (!pdfBlob) {
+    if (!pdfBlob || pdfBlob.size === 0) {
       setPdfUrl(null);
       return;
     }
@@ -85,11 +112,11 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
     if (!elemento) return;
 
     const atualizarLargura = () => {
-      // Evita renderizar enquanto o painel estiver oculto na aba mobile (display: none)
       if (elemento.clientWidth <= 0) return;
-      // Desconta o padding horizontal (32px) para evitar rolagem horizontal desnecessária em 100%
       const larguraUtil = Math.max(240, Math.floor(elemento.clientWidth - 32));
-      setLarguraViewport((anterior) => (Math.abs(anterior - larguraUtil) > 8 ? larguraUtil : anterior));
+      setLarguraViewport((anterior) =>
+        Math.abs(anterior - larguraUtil) > 8 ? larguraUtil : anterior
+      );
     };
 
     atualizarLargura();
@@ -106,7 +133,7 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
    * de cada `<canvas>` via double-buffering (zero piscada e scroll preservado).
    */
   useEffect(() => {
-    if (!pdfBlob || larguraViewport <= 0) return;
+    if (!pdfBlob || pdfBlob.size === 0 || larguraViewport <= 0) return;
 
     const idRenderAtual = ++idRenderRef.current;
     let cancelado = false;
@@ -129,13 +156,13 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
         const total = pdfDoc.numPages;
         const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR_PREVIEW);
 
-        // Garante exatamente `total` wrappers de página reutilizando os existentes (sem desmontar DOM)
         while (container.children.length > total) {
           container.lastElementChild?.remove();
         }
         for (let idx = container.children.length; idx < total; idx++) {
           const wrapper = document.createElement('div');
           wrapper.className = 'pdf-preview__pagina';
+          wrapper.dataset.page = String(idx + 1);
 
           const canvas = document.createElement('canvas');
           canvas.className = 'pdf-preview__canvas';
@@ -148,7 +175,6 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
           container.appendChild(wrapper);
         }
 
-        // Atualiza legendas de contagem (ex: caso paginação automática tenha adicionado página)
         for (let idx = 0; idx < total; idx++) {
           const legenda = container.children[idx]?.querySelector('.pdf-preview__numero-pagina');
           if (legenda) {
@@ -157,9 +183,9 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
         }
 
         setTotalPaginas(total);
+        onTotalPaginasChange?.(total);
         setErroRender(null);
 
-        // Renderiza primeiro a página visível no scroll atual, depois as demais em segundo plano
         const ordemRender = ordenarPaginasPorVisibilidade(total, viewportEl, container);
 
         for (const numPagina of ordemRender) {
@@ -171,7 +197,6 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
           const viewportCss = pagina.getViewport({ scale: escalaAjuste });
           const viewportHiDpi = pagina.getViewport({ scale: escalaAjuste * dpr });
 
-          // Renderiza primeiro em canvas offscreen para evitar qualquer piscada na tela
           const offscreen = document.createElement('canvas');
           offscreen.width = Math.floor(viewportHiDpi.width);
           offscreen.height = Math.floor(viewportHiDpi.height);
@@ -228,10 +253,12 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
         loadingTask.destroy().catch(() => undefined);
       }
     };
-  }, [pdfBlob, larguraViewport, zoom]);
+  }, [pdfBlob, larguraViewport, zoom, onTotalPaginasChange]);
 
-  const diminuirZoom = () => setZoom((z) => Math.max(ZOOM_MIN, Number((z - ZOOM_PASSO).toFixed(2))));
-  const aumentarZoom = () => setZoom((z) => Math.min(ZOOM_MAX, Number((z + ZOOM_PASSO).toFixed(2))));
+  const diminuirZoom = () =>
+    setZoom((z) => Math.max(ZOOM_MIN, Number((z - ZOOM_PASSO).toFixed(2))));
+  const aumentarZoom = () =>
+    setZoom((z) => Math.min(ZOOM_MAX, Number((z + ZOOM_PASSO).toFixed(2))));
   const resetarZoom = () => setZoom(1.0);
 
   return (
@@ -257,6 +284,20 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
               <span className="pdf-preview__status-ponto" aria-hidden="true" />
               <span>Sincronizando</span>
             </span>
+          )}
+
+          {onTransformarPaginas && (
+            <button
+              type="button"
+              className={`pdf-preview__botao ${
+                mostrarOrganizador ? 'pdf-preview__botao--ativo' : ''
+              }`}
+              onClick={() => setMostrarOrganizador((v) => !v)}
+              title="Reordenar, girar, excluir ou mesclar páginas"
+            >
+              <Layers size={13} />
+              <span>Páginas</span>
+            </button>
           )}
 
           <div className="pdf-preview__zoom" role="group" aria-label="Controles de zoom">
@@ -304,6 +345,82 @@ export function PdfPreview({ pdfBlob, atualizando }: PdfPreviewProps) {
           )}
         </div>
       </div>
+
+      {/* Gaveta retrátil de gestão de páginas (RF-05) */}
+      {mostrarOrganizador && onTransformarPaginas && (
+        <PageOrganizer
+          pdfBlob={pdfBlob}
+          aplicando={transformandoPaginas}
+          onAplicar={async (order, rotations, mergeFiles) => {
+            await onTransformarPaginas(order, rotations, mergeFiles);
+            setMostrarOrganizador(false);
+          }}
+          onFechar={() => setMostrarOrganizador(false)}
+        />
+      )}
+
+      {/* Barra de ajuste fino de overlays posicionados em % (RF-06 — independente do zoom) */}
+      {overlays.length > 0 && onAtualizarOverlay && onRemoverOverlay && (
+        <div className="pdf-preview__overlays-bar" aria-label="Overlays inseridos no PDF">
+          <span className="pdf-preview__overlays-titulo">
+            Overlays ({overlays.length}/10):
+          </span>
+          {overlays.map((ov) => (
+            <div key={ov.id} className="pdf-preview__overlay-chip">
+              <span>
+                {ov.type === 'signature' ? 'Assinatura' : 'Imagem'} · Pág.{ov.page}
+              </span>
+              <label title="Posição horizontal (%)">
+                X
+                <input
+                  type="number"
+                  min={0}
+                  max={90}
+                  value={Math.round(ov.x_pct)}
+                  onChange={(e) =>
+                    onAtualizarOverlay(ov.id, { x_pct: Number(e.target.value) || 0 })
+                  }
+                />
+                %
+              </label>
+              <label title="Posição vertical (%)">
+                Y
+                <input
+                  type="number"
+                  min={0}
+                  max={95}
+                  value={Math.round(ov.y_pct)}
+                  onChange={(e) =>
+                    onAtualizarOverlay(ov.id, { y_pct: Number(e.target.value) || 0 })
+                  }
+                />
+                %
+              </label>
+              <label title="Largura (%)">
+                L
+                <input
+                  type="number"
+                  min={5}
+                  max={80}
+                  value={Math.round(ov.width_pct)}
+                  onChange={(e) =>
+                    onAtualizarOverlay(ov.id, { width_pct: Number(e.target.value) || 10 })
+                  }
+                />
+                %
+              </label>
+              <button
+                type="button"
+                className="pdf-preview__overlay-remover"
+                onClick={() => onRemoverOverlay(ov.id)}
+                aria-label="Remover overlay"
+              >
+                <Trash2 size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div ref={viewportRef} className="pdf-preview__viewport">
         {erroRender ? (
