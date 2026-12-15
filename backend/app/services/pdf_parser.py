@@ -222,6 +222,71 @@ def _unir_bboxes(bboxes: list[list[float]]) -> list[float]:
     ]
 
 
+
+def _separar_bloco_por_colunas(bloco: dict) -> list[dict]:
+    """
+    Evita que o PyMuPDF funda duas colunas lado a lado na mesma faixa vertical em um
+    único bloco largo. Divide linhas com vão horizontal largo (>= max(40pt, 3.5 * fonte))
+    e agrupa as sublinhas por faixa horizontal contínua, retornando um bloco por coluna.
+    """
+    linhas_raw = bloco.get("lines", [])
+    if not linhas_raw:
+        return []
+
+    sublinhas: list[dict] = []
+    for linha_dict in linhas_raw:
+        spans_validos = [
+            s for s in linha_dict.get("spans", [])
+            if s.get("text", "").strip() and len(s.get("bbox", [])) >= 4
+        ]
+        if not spans_validos:
+            continue
+
+        spans_ordenados = sorted(spans_validos, key=lambda s: float(s["bbox"][0]))
+        grupos_spans: list[list[dict]] = [[spans_ordenados[0]]]
+
+        for span in spans_ordenados[1:]:
+            ant = grupos_spans[-1][-1]
+            tam_ref = max(float(ant.get("size", 11.0)), float(span.get("size", 11.0)))
+            gap_x = float(span["bbox"][0]) - float(ant["bbox"][2])
+            if gap_x >= max(40.0, tam_ref * 3.5):
+                grupos_spans.append([span])
+            else:
+                grupos_spans[-1].append(span)
+
+        for grupo in grupos_spans:
+            bbox_grupo = _unir_bboxes([list(map(float, s["bbox"][:4])) for s in grupo])
+            sublinhas.append({"bbox": bbox_grupo, "spans": grupo})
+
+    if not sublinhas:
+        return []
+
+    # Agrupa sublinhas em colunas horizontais disjuntas (tolerância de 24pt)
+    colunas: list[dict] = []
+    for sub in sorted(sublinhas, key=lambda item: (item["bbox"][0], item["bbox"][1])):
+        x0_s, _, x1_s, _ = sub["bbox"]
+        encaixou = False
+        for col in colunas:
+            if x0_s <= col["x1"] + 24.0 and x1_s >= col["x0"] - 24.0:
+                col["lines"].append(sub)
+                col["x0"] = min(col["x0"], x0_s)
+                col["x1"] = max(col["x1"], x1_s)
+                encaixou = True
+                break
+        if not encaixou:
+            colunas.append({"x0": x0_s, "x1": x1_s, "lines": [sub]})
+
+    if len(colunas) <= 1:
+        return [bloco]
+
+    blocos_separados: list[dict] = []
+    for col in sorted(colunas, key=lambda c: c["x0"]):
+        linhas_col = sorted(col["lines"], key=lambda item: (item["bbox"][1], item["bbox"][0]))
+        bbox_col = _unir_bboxes([item["bbox"] for item in linhas_col])
+        blocos_separados.append({"type": 0, "bbox": bbox_col, "lines": linhas_col})
+    return blocos_separados
+
+
 def _converter_bloco_texto(
     bloco: dict,
     tamanho_corpo: float,
@@ -416,38 +481,39 @@ def processar_pdf(
         else:
             dados_pagina = pagina.get_text("dict")
             indice_bloco = 0
-            for bloco in dados_pagina.get("blocks", []):
-                if bloco.get("type") != 0:
+            for bloco_bruto in dados_pagina.get("blocks", []):
+                if bloco_bruto.get("type") != 0:
                     continue
-                itens_convertidos = _converter_bloco_texto(
-                    bloco, tamanho_corpo, largura_pagina
-                )
-                for md_bloco, tam, familia, cor_hex, align, bbox in itens_convertidos:
-                    if not md_bloco:
-                        continue
-
-                    # Ignora cabeçalhos/rodapés fixos nas margens extremas no modo multi-página
-                    # para que fiquem intactos no PDF original sem poluir o editor Markdown
-                    if len(doc) > 1 and (
-                        bbox[3] < altura_pagina * 0.065 or bbox[1] > altura_pagina * 0.935
-                    ):
-                        continue
-
-                    indice_bloco += 1
-                    bloco_id = f"p{numero_pagina}-b{indice_bloco}"
-                    blocos_layout.append(
-                        BlocoLayout(
-                            id=bloco_id,
-                            page=numero_pagina,
-                            bbox=bbox,
-                            font_size=tam,
-                            font_family=familia,
-                            color=cor_hex,
-                            align=align,
-                            original_markdown=md_bloco,
-                        )
+                for bloco in _separar_bloco_por_colunas(bloco_bruto):
+                    itens_convertidos = _converter_bloco_texto(
+                        bloco, tamanho_corpo, largura_pagina
                     )
-                    elementos_ordenados.append((bbox[1], f"<!-- block:{bloco_id} -->\n{md_bloco}"))
+                    for md_bloco, tam, familia, cor_hex, align, bbox in itens_convertidos:
+                        if not md_bloco:
+                            continue
+
+                        # Ignora cabeçalhos/rodapés fixos nas margens extremas no modo multi-página
+                        # para que fiquem intactos no PDF original sem poluir o editor Markdown
+                        if len(doc) > 1 and (
+                            bbox[3] < altura_pagina * 0.065 or bbox[1] > altura_pagina * 0.935
+                        ):
+                            continue
+
+                        indice_bloco += 1
+                        bloco_id = f"p{numero_pagina}-b{indice_bloco}"
+                        blocos_layout.append(
+                            BlocoLayout(
+                                id=bloco_id,
+                                page=numero_pagina,
+                                bbox=bbox,
+                                font_size=tam,
+                                font_family=familia,
+                                color=cor_hex,
+                                align=align,
+                                original_markdown=md_bloco,
+                            )
+                        )
+                        elementos_ordenados.append((bbox[1], f"<!-- block:{bloco_id} -->\n{md_bloco}"))
 
         # Imagens embutidas aparecem no preview em tempo real, mas permanecem intactas no PDF original
         for img_info in pagina.get_images(full=True):
