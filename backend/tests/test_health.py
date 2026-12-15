@@ -5,7 +5,9 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.schemas.pdf_schemas import BlocoLayout, ExportPdfRequest
 from app.services.pdf_builder import (
+    _eh_continuacao_paragrafo,
     _extrair_linhas_divisorias_horizontais,
+    _extrair_marcadores_vetoriais,
     _medir_altura_html,
     _montar_css_bloco,
     aplicar_patch_pdf_original,
@@ -384,3 +386,83 @@ def test_export_cache_miss_retorna_410() -> None:
     )
     assert resposta.status_code == 410
     assert resposta.json()["detail"] == "PDF_CACHE_MISS"
+
+
+def test_marcador_vetorial_acompanha_item_lista_deslocado() -> None:
+    """
+    Garante que marcadores de lista vetoriais (círculos desenhados à esquerda do item)
+    sejam apagados na posição antiga e redesenhados acompanhando o item quando o reflow
+    empurra o bloco para baixo.
+    """
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_text((72, 100), "Item superior curto.", fontsize=11)
+    # Desenha um círculo vetorial típico de <ul><li> à esquerda do texto em y=130
+    p1.draw_circle(fitz.Point(78, 126), 2.0, color=(0.1, 0.1, 0.1), fill=(0.1, 0.1, 0.1))
+    p1.insert_text((90, 130), "Marcador vetorial que deve descer.", fontsize=11)
+    pdf_original = doc.tobytes()
+    doc.close()
+
+    parsed = processar_pdf(pdf_original, "marcador-vetorial.pdf")
+    expansao = (
+        "Item superior expandido em varias linhas para empurrar o item com marcador vetorial "
+        "para baixo na pagina sem deixar o ponto antigo solto sobre o texto expandido."
+    )
+    markdown_editado = parsed.markdown.replace("Item superior curto.", expansao)
+
+    pdf_editado = aplicar_patch_pdf_original(
+        ExportPdfRequest(
+            filename="marcador-vetorial-editado.pdf",
+            markdown=markdown_editado,
+            original_pdf_base64=base64.b64encode(pdf_original).decode("ascii"),
+            blocks=parsed.blocks,
+        )
+    )
+
+    doc_final = fitz.open(stream=pdf_editado, filetype="pdf")
+    pos_item = doc_final[0].search_for("Marcador vetorial que deve descer.")[0]
+    marcadores_finais = _extrair_marcadores_vetoriais(doc_final[0])
+    assert marcadores_finais, "O marcador vetorial deveria ser redesenhado ao lado do item."
+    assert all(m.y0 > 132.0 for m in marcadores_finais)
+    assert any(pos_item.y0 - 4.0 <= (m.y0 + m.y1) / 2.0 <= pos_item.y1 + 4.0 for m in marcadores_finais)
+    doc_final.close()
+
+
+def test_eh_continuacao_paragrafo_evita_partir_linhas_adjacentes() -> None:
+    """
+    Valida que duas linhas adjacentes do mesmo parágrafo são reconhecidas como unidade
+    contínua, enquanto títulos, listas ou blocos distantes permanecem independentes.
+    """
+    linha1 = BlocoLayout(
+        id="p1-b1",
+        page=1,
+        bbox=[72.0, 500.0, 520.0, 514.0],
+        font_size=11.0,
+        font_family="sans-serif",
+        color="#111111",
+        align="left",
+        original_markdown="Primeira linha do paragrafo acima da figura.",
+    )
+    linha2 = BlocoLayout(
+        id="p1-b2",
+        page=1,
+        bbox=[72.0, 517.0, 260.0, 531.0],
+        font_size=11.0,
+        font_family="sans-serif",
+        color="#111111",
+        align="left",
+        original_markdown="diagrama permanece intacto.",
+    )
+    titulo = BlocoLayout(
+        id="p1-b3",
+        page=1,
+        bbox=[72.0, 518.0, 320.0, 534.0],
+        font_size=14.0,
+        font_family="sans-serif",
+        color="#111111",
+        align="left",
+        original_markdown="## Proxima Secao",
+    )
+
+    assert _eh_continuacao_paragrafo(linha1, linha2, linha1.original_markdown, linha2.original_markdown) is True
+    assert _eh_continuacao_paragrafo(linha1, titulo, linha1.original_markdown, titulo.original_markdown) is False
