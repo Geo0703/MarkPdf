@@ -9,6 +9,7 @@ from app.schemas.pdf_schemas import BlocoLayout, ExportPdfRequest
 REGEX_MARCADOR_BLOCO = re.compile(r"<!--\s*block:([a-zA-Z0-9_-]+)\s*-->")
 REGEX_IMAGEM_ASSET = re.compile(r"!\[[^\]]*\]\(asset://[^)]+\)")
 REGEX_ITEM_NUMERADO_NAO_UM = re.compile(r"^(\s*)([2-9]|\d{2,})\.\s+", re.MULTILINE)
+REGEX_INICIO_ESTRUTURAL = re.compile(r"^\s*(#{1,6}\s|[-*+•]\s|\d+[\.\)]\s|[a-zA-Z]\)\s)")
 
 # Folgas e limites padrão usados no motor de reflow dinâmico e paginação automática
 FOLGA_ALTURA_BLOCO = 3.0
@@ -28,6 +29,16 @@ class LinhaDivisoria:
     y1: float
     cor: tuple[float, float, float]
     espessura: float
+
+
+@dataclass
+class MarcadorVetorial:
+    """Representa um marcador de lista vetorial (ex.: círculo/quadrado de `<ul><li>`) na página."""
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    cor: tuple[float, float, float]
 
 
 def _extrair_blocos_editados(markdown: str) -> dict[str, str]:
@@ -243,6 +254,136 @@ def _mapear_divisorias_por_bloco(
     return mapa
 
 
+def _extrair_marcadores_vetoriais(pagina: fitz.Page) -> list[MarcadorVetorial]:
+    """
+    Detecta pequenos marcadores vetoriais de lista (`<ul><li>`, como discos/quadrados
+    preenchidos de 1.5pt a 10pt desenhados por Chromium, WeasyPrint, Word ou Google Docs).
+    """
+    marcadores: list[MarcadorVetorial] = []
+    try:
+        for desenho in pagina.get_drawings():
+            rect_raw = desenho.get("rect")
+            if rect_raw is None:
+                continue
+            rect = fitz.Rect(rect_raw)
+            if not (1.5 <= rect.width <= 10.0 and 1.5 <= rect.height <= 10.0):
+                continue
+            if abs(rect.width - rect.height) > 3.0:
+                continue
+
+            cor_raw = desenho.get("fill") or desenho.get("color")
+            if not cor_raw or len(cor_raw) < 3:
+                continue
+            cor = (float(cor_raw[0]), float(cor_raw[1]), float(cor_raw[2]))
+            if cor[0] > 0.96 and cor[1] > 0.96 and cor[2] > 0.96:
+                continue
+
+            marcadores.append(
+                MarcadorVetorial(
+                    x0=float(rect.x0),
+                    y0=float(rect.y0),
+                    x1=float(rect.x1),
+                    y1=float(rect.y1),
+                    cor=cor,
+                )
+            )
+    except Exception:
+        return []
+
+    marcadores.sort(key=lambda item: (item.y0, item.x0))
+    return marcadores
+
+
+def _mapear_marcadores_por_bloco(
+    blocos_pagina: list[BlocoLayout],
+    marcadores: list[MarcadorVetorial],
+) -> dict[int, tuple[MarcadorVetorial, float]]:
+    """
+    Associa cada marcador vetorial ao bloco de texto imediatamente à sua direita na
+    primeira linha, guardando `(marcador, offset_y_centro)` em relação ao topo do bloco.
+    """
+    mapa: dict[int, tuple[MarcadorVetorial, float]] = {}
+    usados: set[int] = set()
+
+    for idx_bloco, bloco in enumerate(blocos_pagina):
+        x0_bloco = float(bloco.bbox[0])
+        y0_bloco = float(bloco.bbox[1])
+        limite_primeira_linha = y0_bloco + max(float(bloco.font_size) * 1.6, 18.0)
+
+        for idx_marc, marc in enumerate(marcadores):
+            if idx_marc in usados:
+                continue
+            centro_y = (marc.y0 + marc.y1) / 2.0
+            a_esquerda = (x0_bloco - 28.0) <= marc.x0 and marc.x1 <= (x0_bloco + 4.0)
+            na_primeira_linha = (y0_bloco - 2.0) <= centro_y <= limite_primeira_linha
+            if a_esquerda and na_primeira_linha:
+                offset_y = max(2.0, centro_y - y0_bloco)
+                mapa[idx_bloco] = (marc, offset_y)
+                usados.add(idx_marc)
+                break
+
+    return mapa
+
+
+def _eh_continuacao_paragrafo(
+    bloco_atual: BlocoLayout,
+    proximo_bloco: BlocoLayout,
+    texto_atual: str,
+    texto_proximo: str,
+) -> bool:
+    """
+    Identifica se dois blocos consecutivos representam linhas adjacentes do mesmo
+    parágrafo (mesma fonte, mesmo alinhamento esquerdo, pequeno espaço vertical e sem
+    início de título ou item de lista), evitando partir um parágrafo ao redor de imagens.
+    """
+    if not texto_atual.strip() or not texto_proximo.strip():
+        return False
+    if REGEX_INICIO_ESTRUTURAL.match(texto_atual) or REGEX_INICIO_ESTRUTURAL.match(texto_proximo):
+        return False
+    if abs(float(bloco_atual.font_size) - float(proximo_bloco.font_size)) > 0.6:
+        return False
+    if abs(float(bloco_atual.bbox[0]) - float(proximo_bloco.bbox[0])) > 4.0:
+        return False
+    gap_orig = float(proximo_bloco.bbox[1]) - float(bloco_atual.bbox[3])
+    return -1.0 <= gap_orig <= max(8.0, float(bloco_atual.font_size) * 0.85)
+
+
+def _calcular_altura_unidade_paragrafo(
+    idx_inicial: int,
+    altura_bloco_inicial: float,
+    blocos_pagina: list[BlocoLayout],
+    conteudos_por_id: dict[str, str],
+    largura_pagina: float,
+    md_parser: MarkdownIt,
+) -> float:
+    """
+    Soma a altura estimada de blocos consecutivos que pertencem ao mesmo parágrafo
+    (até 4 blocos / 90pt) para evitar que a 1ª linha fique acima de uma imagem e a 2ª
+    seja empurrada isoladamente para baixo dela.
+    """
+    altura_total = altura_bloco_inicial
+    idx_atual = idx_inicial
+    passos = 0
+
+    while idx_atual + 1 < len(blocos_pagina) and passos < 3 and altura_total < 90.0:
+        bloco_atual = blocos_pagina[idx_atual]
+        proximo = blocos_pagina[idx_atual + 1]
+        texto_atual = conteudos_por_id[bloco_atual.id]
+        texto_proximo = conteudos_por_id[proximo.id]
+        if not _eh_continuacao_paragrafo(bloco_atual, proximo, texto_atual, texto_proximo):
+            break
+
+        x0_p, x1_p = _largura_segura_bloco(proximo, largura_pagina, blocos_pagina)
+        css_p = _montar_css_bloco(proximo)
+        html_p = _renderizar_markdown_bloco(md_parser, texto_proximo.strip())
+        altura_p = _medir_altura_html(html_p, css_p, x1_p - x0_p, proximo.font_size)
+        altura_total += GAP_MINIMO_COLISAO + altura_p + FOLGA_ALTURA_BLOCO
+        idx_atual += 1
+        passos += 1
+
+    return altura_total
+
+
 def _ajustar_y_evitando_imagens(
     cursor_y: float,
     altura_caixa: float,
@@ -395,9 +536,10 @@ def _processar_pagina_com_reflow_cirurgico(
     """
     Aplica Patching In-Place com Reflow Cirúrgico e Paginação Automática em uma página:
     - Blocos não editados que não sofrem colisão vertical permanecem 100% intocados.
-    - Linhas divisórias horizontais associadas a títulos/blocos deslocados são apagadas
-      na posição antiga e redesenhadas acompanhando o bloco no mesmo deslocamento Δy.
-    - Blocos em reflow desviam automaticamente de faixas ocupadas por imagens.
+    - Linhas divisórias horizontais e marcadores vetoriais de lista (`<ul><li>`) associados
+      a blocos deslocados são apagados na posição antiga e redesenhados acompanhando o bloco.
+    - Blocos em reflow desviam automaticamente de faixas ocupadas por imagens sem partir
+      linhas adjacentes do mesmo parágrafo ao redor da imagem.
     - Quando o limite inferior da página é ultrapassado, cria páginas de continuação.
     """
     pagina_origem = doc[indice_pagina]
@@ -410,11 +552,14 @@ def _processar_pagina_com_reflow_cirurgico(
     faixas_imagens_origem = _obter_faixas_imagens_pagina(pagina_origem)
     linhas_divisorias = _extrair_linhas_divisorias_horizontais(pagina_origem)
     divisorias_por_bloco = _mapear_divisorias_por_bloco(blocos_pagina, linhas_divisorias)
+    marcadores_vetoriais = _extrair_marcadores_vetoriais(pagina_origem)
+    marcadores_por_bloco = _mapear_marcadores_por_bloco(blocos_pagina, marcadores_vetoriais)
 
-    # Passo 1 (Simulação): identifica blocos afetados e linhas divisórias que precisam mover
+    # Passo 1 (Simulação): identifica blocos afetados, divisórias e marcadores que precisam mover
     indices_afetados: list[int] = []
     posicoes_y_iniciais: dict[int, float] = {}
     divisorias_a_mover: dict[int, tuple[LinhaDivisoria, float]] = {}
+    marcadores_a_mover: dict[int, tuple[MarcadorVetorial, float]] = {}
     cursor_colisao_y = 0.0
     estourou_pagina = False
 
@@ -435,6 +580,8 @@ def _processar_pagina_com_reflow_cirurgico(
         if not texto_bloco:
             if idx in divisorias_por_bloco:
                 divisorias_a_mover[idx] = divisorias_por_bloco[idx]
+            if idx in marcadores_por_bloco:
+                marcadores_a_mover[idx] = marcadores_por_bloco[idx]
             continue
 
         x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina, blocos_pagina)
@@ -452,16 +599,36 @@ def _processar_pagina_com_reflow_cirurgico(
                 extra_divisoria = gap_div + linha_div.espessura + 2.0
 
         if not estourou_pagina:
-            y0_ajustado = _ajustar_y_evitando_imagens(y0_novo, altura_caixa, faixas_imagens_origem)
+            altura_checagem_img = altura_caixa
+            if faixas_imagens_origem:
+                altura_checagem_img = _calcular_altura_unidade_paragrafo(
+                    idx,
+                    altura_caixa,
+                    blocos_pagina,
+                    conteudos_por_id,
+                    largura_pagina,
+                    md_parser,
+                )
+            y0_ajustado = _ajustar_y_evitando_imagens(
+                y0_novo, altura_checagem_img, faixas_imagens_origem
+            )
             posicoes_y_iniciais[idx] = y0_ajustado
             y1_novo = y0_ajustado + altura_real + extra_divisoria
+
+            if idx in marcadores_por_bloco and abs(y0_ajustado - y0_orig) > 1.5:
+                marcadores_a_mover[idx] = marcadores_por_bloco[idx]
 
             if y1_novo + FOLGA_ALTURA_BLOCO > limite_inferior:
                 estourou_pagina = True
                 if idx in divisorias_por_bloco:
                     divisorias_a_mover[idx] = divisorias_por_bloco[idx]
+                if idx in marcadores_por_bloco:
+                    marcadores_a_mover[idx] = marcadores_por_bloco[idx]
             else:
                 cursor_colisao_y = y1_novo + GAP_MINIMO_COLISAO
+        else:
+            if idx in marcadores_por_bloco:
+                marcadores_a_mover[idx] = marcadores_por_bloco[idx]
 
     if not indices_afetados:
         return
@@ -479,9 +646,9 @@ def _processar_pagina_com_reflow_cirurgico(
         graphics=fitz.PDF_REDACT_LINE_ART_NONE,
     )
 
-    # Passo 2b (Redaction de divisórias movidas): remove somente as linhas horizontais que
-    # acompanharão blocos deslocados, sem apagar nenhum texto nem imagem.
-    if divisorias_a_mover:
+    # Passo 2b (Redaction vetorial cirúrgica): remove somente divisórias e marcadores de lista
+    # vinculados a blocos deslocados/removidos, sem apagar nenhum texto nem imagem.
+    if divisorias_a_mover or marcadores_a_mover:
         for linha_div, _ in divisorias_a_mover.values():
             rect_linha = fitz.Rect(
                 max(0.0, linha_div.x0 - 2.0),
@@ -490,13 +657,23 @@ def _processar_pagina_com_reflow_cirurgico(
                 min(altura_pagina, linha_div.y1 + 2.0),
             )
             pagina_origem.add_redact_annot(rect_linha, fill=(1, 1, 1))
+
+        for marc, _ in marcadores_a_mover.values():
+            rect_marc = fitz.Rect(
+                max(0.0, marc.x0 - 1.5),
+                max(0.0, marc.y0 - 1.5),
+                min(largura_pagina, marc.x1 + 1.5),
+                min(altura_pagina, marc.y1 + 1.5),
+            )
+            pagina_origem.add_redact_annot(rect_marc, fill=(1, 1, 1))
+
         pagina_origem.apply_redactions(
             images=fitz.PDF_REDACT_IMAGE_NONE,
             graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,
             text=fitz.PDF_REDACT_TEXT_NONE,
         )
 
-    # Passo 3 (Renderização): desenha blocos afetados e redesenha suas linhas divisórias deslocadas
+    # Passo 3 (Renderização): desenha blocos afetados, divisórias e marcadores vetoriais deslocados
     pagina_atual = pagina_origem
     indice_pagina_atual = indice_pagina
     na_pagina_origem = True
@@ -526,6 +703,25 @@ def _processar_pagina_com_reflow_cirurgico(
                 gap_orig = float(bloco.bbox[1]) - float(bloco_ant.bbox[3])
                 cursor_y += min(max(4.0, gap_orig), 22.0)
 
+        marcador_desenhado = False
+
+        def _desenhar_marcador_bloco(pagina_alvo: fitz.Page, y_topo_bloco: float) -> None:
+            nonlocal marcador_desenhado
+            if marcador_desenhado or idx not in marcadores_a_mover:
+                return
+            marc, offset_y = marcadores_a_mover[idx]
+            cx = (marc.x0 + marc.x1) / 2.0
+            cy = min(limite_inferior - 2.0, y_topo_bloco + offset_y)
+            raio = max(1.2, min(marc.x1 - marc.x0, marc.y1 - marc.y0) / 2.0)
+            pagina_alvo.draw_circle(
+                fitz.Point(cx, cy),
+                raio,
+                color=marc.cor,
+                fill=marc.cor,
+                width=0.3,
+            )
+            marcador_desenhado = True
+
         restante_md = texto_bloco
         while restante_md:
             html_restante = _renderizar_markdown_bloco(md_parser, restante_md)
@@ -543,6 +739,7 @@ def _processar_pagina_com_reflow_cirurgico(
 
             # Caso 1: cabe integralmente no espaço restante da página atual
             if altura_caixa <= espaco_disponivel:
+                _desenhar_marcador_bloco(pagina_atual, cursor_y)
                 _inserir_html_seguro(
                     pagina_atual,
                     _retangulo_seguro(x0_seg, cursor_y, x1_seg, cursor_y + altura_caixa),
@@ -581,6 +778,7 @@ def _processar_pagina_com_reflow_cirurgico(
                         na_pagina_origem,
                     ) = _criar_pagina_continuacao()
                     continue
+                _desenhar_marcador_bloco(pagina_atual, cursor_y)
                 pagina_atual.insert_htmlbox(
                     _retangulo_seguro(x0_seg, cursor_y, x1_seg, limite_inferior),
                     html_restante,
@@ -595,6 +793,7 @@ def _processar_pagina_com_reflow_cirurgico(
                 html_parte, css_bloco, largura_bloco, bloco.font_size
             )
             y1_parte = min(limite_inferior, cursor_y + altura_parte + FOLGA_ALTURA_BLOCO)
+            _desenhar_marcador_bloco(pagina_atual, cursor_y)
             _inserir_html_seguro(
                 pagina_atual,
                 _retangulo_seguro(x0_seg, cursor_y, x1_seg, y1_parte),
@@ -635,8 +834,9 @@ def aplicar_patch_pdf_original(
     """
     Aplica Patching In-Place com Reflow Cirúrgico e Paginação Automática no PDF original:
     - Páginas e seções sem edição nem colisão permanecem 100% intocadas.
-    - Blocos que crescem deslocam apenas os blocos imediatamente abaixo e suas linhas
-      divisórias horizontais, absorvendo a diferença no espaço em branco e desviando de imagens.
+    - Blocos que crescem deslocam apenas os blocos imediatamente abaixo, suas linhas
+      divisórias horizontais e seus marcadores vetoriais de lista, absorvendo a diferença
+      no espaço em branco e desviando de imagens sem partir parágrafos.
     - Quando o limite inferior da página é ultrapassado, cria páginas de continuação.
     - Em modo `preview=True`, serializa sem garbage collection/recompactação pesada.
     """
