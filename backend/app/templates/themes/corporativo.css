@@ -1,0 +1,120 @@
+/* Tema Corporativo — RF-02 (Markdown → PDF) */
+/* Paleta azul marinho institucional com hierarquia clara e tabelas sóbrias */
+
+body {
+  font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif;
+  font-size: 10.5pt;
+  line-height: 1.62;
+  color: #1e293b;
+}
+
+h1, h2, h3, h4 {
+  color: #0f294d;
+  font-weight: 700;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+h1 {
+  font-size: 20pt;
+  margin: 0 0 12pt;
+  padding-bottom: 6pt;
+  border-bottom: 2px solid #1d4ed8;
+}
+
+h2 {
+  font-size: 13.5pt;
+  margin: 18pt 0 8pt;
+  padding-bottom: 3pt;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+h3 {
+  font-size: 11.5pt;
+  color: #1e40af;
+  margin: 14pt 0 5pt;
+}
+
+p {
+  margin: 0 0 8pt;
+  text-align: justify;
+}
+
+ul, ol {
+  margin: 0 0 10pt;
+  padding-left: 18pt;
+}
+
+li {
+  margin-bottom: 3pt;
+}
+
+blockquote {
+  margin: 10pt 0;
+  padding: 8pt 12pt;
+  background-color: #f1f5f9;
+  border-left: 3.5px solid #1d4ed8;
+  color: #334155;
+  break-inside: avoid;
+}
+
+pre, code {
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 9pt;
+}
+
+code {
+  background-color: #f1f5f9;
+  padding: 1pt 3.5pt;
+  border-radius: 3px;
+  color: #0f172a;
+}
+
+pre {
+  background-color: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  padding: 9pt 11pt;
+  overflow-x: auto;
+  break-inside: avoid;
+}
+
+pre code {
+  background: transparent;
+  padding: 0;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12pt 0;
+  font-size: 9.5pt;
+  break-inside: avoid;
+}
+
+th, td {
+  border: 1px solid #cbd5e1;
+  padding: 6pt 8pt;
+  text-align: left;
+}
+
+th {
+  background-color: #0f294d;
+  color: #ffffff;
+  font-weight: 700;
+}
+
+tbody tr:nth-child(even) {
+  background-color: #f8fafc;
+}
+
+hr {
+  border: none;
+  border-top: 1px solid #cbd5e1;
+  margin: 14pt 0;
+}
+
+a {
+  color: #1d4ed8;
+  text-decoration: underline;
+}

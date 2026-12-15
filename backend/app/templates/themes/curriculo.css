@@ -1,0 +1,104 @@
+/* Tema Currículo — RF-02 (Markdown → PDF) */
+/* Layout enxuto de alta densidade visual com barra de destaque azul */
+
+body {
+  font-family: "DejaVu Sans", "Liberation Sans", Arial, sans-serif;
+  font-size: 9.8pt;
+  line-height: 1.48;
+  color: #1f2937;
+}
+
+h1, h2, h3, h4 {
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+h1 {
+  font-size: 21pt;
+  color: #0f172a;
+  margin: 0 0 4pt;
+  letter-spacing: -0.02em;
+}
+
+h2 {
+  font-size: 10.5pt;
+  color: #2563eb;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin: 14pt 0 6pt;
+  padding-bottom: 3pt;
+  border-bottom: 1.5px solid #2563eb;
+}
+
+h3 {
+  font-size: 10.2pt;
+  color: #0f172a;
+  margin: 9pt 0 2pt;
+  font-weight: 700;
+}
+
+p {
+  margin: 0 0 5pt;
+}
+
+ul, ol {
+  margin: 2pt 0 7pt;
+  padding-left: 15pt;
+}
+
+li {
+  margin-bottom: 2.5pt;
+}
+
+blockquote {
+  margin: 6pt 0 10pt;
+  padding: 6pt 10pt;
+  background-color: #eff6ff;
+  border-left: 3px solid #2563eb;
+  color: #1e3a8a;
+  font-size: 9.4pt;
+  break-inside: avoid;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8pt 0;
+  font-size: 9.2pt;
+  break-inside: avoid;
+}
+
+th, td {
+  padding: 4.5pt 7pt;
+  border-bottom: 1px solid #e2e8f0;
+  text-align: left;
+}
+
+th {
+  color: #1e40af;
+  font-weight: 700;
+  background-color: #f8fafc;
+}
+
+code {
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 8.6pt;
+  background-color: #eff6ff;
+  color: #1d4ed8;
+  padding: 1pt 4pt;
+  border-radius: 3px;
+}
+
+pre {
+  background-color: #f8fafc;
+  border: 1px solid #e2e8f0;
+  padding: 7pt 9pt;
+  border-radius: 4px;
+  break-inside: avoid;
+}
+
+hr {
+  border: none;
+  border-top: 1px solid #e2e8f0;
+  margin: 10pt 0;
+}
