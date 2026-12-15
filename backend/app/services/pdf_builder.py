@@ -639,7 +639,7 @@ def _processar_pagina_com_reflow_cirurgico(
         x0, y0, x1, y1 = bloco.bbox[:4]
         pagina_origem.add_redact_annot(
             _retangulo_seguro(max(0.0, x0 - 1.0), max(0.0, y0 - 1.0), x1 + 2.0, y1 + 1.0),
-            fill=(1, 1, 1),
+            fill=False,
         )
     pagina_origem.apply_redactions(
         images=fitz.PDF_REDACT_IMAGE_NONE,
@@ -656,7 +656,7 @@ def _processar_pagina_com_reflow_cirurgico(
                 min(largura_pagina, linha_div.x1 + 2.0),
                 min(altura_pagina, linha_div.y1 + 2.0),
             )
-            pagina_origem.add_redact_annot(rect_linha, fill=(1, 1, 1))
+            pagina_origem.add_redact_annot(rect_linha, fill=False)
 
         for marc, _ in marcadores_a_mover.values():
             rect_marc = fitz.Rect(
@@ -665,7 +665,7 @@ def _processar_pagina_com_reflow_cirurgico(
                 min(largura_pagina, marc.x1 + 1.5),
                 min(altura_pagina, marc.y1 + 1.5),
             )
-            pagina_origem.add_redact_annot(rect_marc, fill=(1, 1, 1))
+            pagina_origem.add_redact_annot(rect_marc, fill=False)
 
         pagina_origem.apply_redactions(
             images=fitz.PDF_REDACT_IMAGE_NONE,

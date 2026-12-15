@@ -427,3 +427,20 @@ def test_deteccao_cmap_corrompido_aciona_fallback_ocr(monkeypatch: pytest.Monkey
     assert parsed.ocr_pages == [1]
     assert any("CMap" in aviso for aviso in parsed.warnings)
     assert "tela_01 recuperado via OCR." in parsed.markdown
+
+
+def test_artigo_o_portugues_nao_vira_bullet() -> None:
+    """
+    Garante que linhas em português iniciadas pelo artigo definido `o ` (ex.:
+    "o rodapé de numeração...") nunca sejam confundidas com marcador de lista (`•`).
+    """
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_text((50, 100), "Também verifique que o cabeçalho superior e", fontsize=11)
+    p1.insert_text((50, 116), "o rodapé de numeração permanecem intactos.", fontsize=11)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    parsed = processar_pdf(pdf_bytes, "portugues-artigo-o.pdf")
+    assert "- rodapé" not in parsed.markdown
+    assert "o rodapé de numeração permanecem intactos." in parsed.markdown
