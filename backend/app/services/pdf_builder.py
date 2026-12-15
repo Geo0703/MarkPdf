@@ -10,7 +10,7 @@ REGEX_IMAGEM_ASSET = re.compile(r"!\[[^\]]*\]\(asset://[^)]+\)")
 REGEX_ITEM_NUMERADO_NAO_UM = re.compile(r"^(\s*)([2-9]|\d{2,})\.\s+", re.MULTILINE)
 
 # Folgas e limites padrão usados no motor de reflow dinâmico e paginação automática
-FOLGA_ALTURA_BLOCO = 4.0
+FOLGA_ALTURA_BLOCO = 3.0
 GAP_MINIMO_COLISAO = 3.0
 MARGEM_LATERAL_MINIMA = 20.0
 MARGEM_SUPERIOR_CONTINUACAO = 48.0
@@ -64,23 +64,25 @@ def _renderizar_markdown_bloco(md_parser: MarkdownIt, markdown_bloco: str) -> st
 
 def _montar_css_bloco(bloco: BlocoLayout) -> str:
     """
-    Gera o CSS tipográfico fiel ao bloco original (sem ligaduras problemáticas e
-    com entrelinha compacta para respeitar a altura original e linhas divisórias).
+    Gera o CSS tipográfico fiel ao bloco original (sem ligaduras problemáticas).
+    Zera explicitamente `margin` e `padding` em seletores de elemento (`html, body, p...`)
+    porque o MuPDF Story aplica `body { margin: 8pt }` no User-Agent CSS com maior
+    especificidade do que o seletor universal `*`, o que inflava cada bloco em ~16–20pt.
     """
     return f"""
-    * {{
+    html, body, p, div, h1, h2, h3, ul, ol, li {{
+        margin: 0;
+        padding: 0;
         font-family: {bloco.font_family};
         font-size: {bloco.font_size}pt;
         color: {bloco.color};
         line-height: 1.2;
         font-variant-ligatures: none;
-        margin: 0;
-        padding: 0;
     }}
-    p {{ text-align: {bloco.align}; margin: 0; }}
+    p {{ text-align: {bloco.align}; }}
     p + p {{ margin-top: 4pt; }}
-    h1, h2, h3 {{ font-size: {bloco.font_size}pt; font-weight: bold; color: {bloco.color}; margin: 0; }}
-    ul, ol {{ padding-left: 14pt; margin: 0; }}
+    h1, h2, h3 {{ font-weight: bold; }}
+    ul, ol {{ padding-left: 14pt; }}
     li {{ margin-bottom: 1pt; }}
     """
 
@@ -126,7 +128,7 @@ def _medir_altura_html(html: str, css: str, largura: float, font_size: float = 1
         texto_plano = re.sub(r"<[^>]+>", " ", html).strip()
         chars_por_linha = max(12.0, largura_segura / max(4.5, font_size * 0.55))
         linhas_estimadas = max(1, int(len(texto_plano) / chars_por_linha) + 1)
-        return float(linhas_estimadas * font_size * 1.3)
+        return float(linhas_estimadas * font_size * 1.25)
 
 
 def _obter_faixas_imagens_pagina(pagina: fitz.Page) -> list[tuple[float, float]]:
@@ -356,14 +358,12 @@ def _processar_pagina_com_reflow_cirurgico(
             if y1_novo + FOLGA_ALTURA_BLOCO > limite_inferior:
                 estourou_pagina = True
             else:
-                # Preserva folga mínima natural apenas para detectar colisão real com o próximo bloco
                 cursor_colisao_y = y1_novo + GAP_MINIMO_COLISAO
 
     if not indices_afetados:
         return
 
     # Passo 2 (Redaction): apaga na página original APENAS os blocos efetivamente afetados
-    # (mantém imagens, divisórias e seções não afetadas 100% intocadas).
     for idx in indices_afetados:
         bloco = blocos_pagina[idx]
         x0, y0, x1, y1 = bloco.bbox[:4]
@@ -398,7 +398,6 @@ def _processar_pagina_com_reflow_cirurgico(
             y0_planejado = posicoes_y_iniciais[idx]
             cursor_y = max(cursor_y, y0_planejado)
         else:
-            # Em página de continuação, preserva espaçamento proporcional ao original
             if ordem_idx > 0 and cursor_y > margem_superior + 1.0:
                 bloco_ant = blocos_pagina[indices_afetados[ordem_idx - 1]]
                 gap_orig = float(bloco.bbox[1]) - float(bloco_ant.bbox[3])
