@@ -3,8 +3,12 @@ import unicodedata
 import fitz
 from fastapi.testclient import TestClient
 from app.main import app
-from app.schemas.pdf_schemas import ExportPdfRequest
-from app.services.pdf_builder import aplicar_patch_pdf_original
+from app.schemas.pdf_schemas import BlocoLayout, ExportPdfRequest
+from app.services.pdf_builder import (
+    _medir_altura_html,
+    _montar_css_bloco,
+    aplicar_patch_pdf_original,
+)
 from app.services.pdf_parser import processar_pdf
 
 client = TestClient(app)
@@ -26,6 +30,25 @@ def test_parse_rejeita_arquivo_nao_pdf() -> None:
         files={"file": ("nota.txt", b"conteudo qualquer", "text/plain")},
     )
     assert resposta.status_code == 400
+
+
+def test_medir_altura_html_sem_margem_fantasma_body() -> None:
+    """
+    Garante que o CSS com `html, body, p { margin: 0; padding: 0; }` elimina a margem
+    padrão do User-Agent do MuPDF Story (uma linha de 11pt deve medir ~13pt, nunca ~36pt).
+    """
+    bloco = BlocoLayout(
+        id="p1-b1",
+        page=1,
+        bbox=[72.0, 100.0, 500.0, 114.0],
+        font_size=11.0,
+        font_family="sans-serif",
+        color="#111111",
+        align="left",
+        original_markdown="Linha simples de teste.",
+    )
+    altura = _medir_altura_html("<p>Linha simples de teste.</p>", _montar_css_bloco(bloco), 420.0, 11.0)
+    assert 9.0 <= altura <= 20.0
 
 
 def test_patching_inplace_preserva_paginas_e_altera_so_bloco_editado() -> None:
@@ -120,7 +143,7 @@ def test_reflow_absorve_folga_sem_mover_secao_distante() -> None:
     p1 = doc.new_page()
     p1.insert_text((72, 90), "Linha curta inicial.", fontsize=11)
     p1.insert_text((72, 112), "Paragrafo logo abaixo.", fontsize=11)
-    p1.insert_text((72, 320), "Secao distante que nao deve se mover.", fontsize=12)
+    p1.insert_text((72, 220), "Secao distante que nao deve se mover.", fontsize=12)
     pdf_original = doc.tobytes()
     doc.close()
 
