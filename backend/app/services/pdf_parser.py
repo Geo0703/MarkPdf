@@ -1,5 +1,6 @@
 import base64
 from collections import Counter
+import hashlib
 import re
 import unicodedata
 import fitz  # PyMuPDF
@@ -49,9 +50,17 @@ def _detectar_encoding_corrompido(texto: str) -> bool:
     return bool(REGEX_CMAP_CORROMPIDO.search(texto))
 
 
+def calcular_hash_secao(trecho_markdown: str) -> str:
+    """Calcula um hash SHA-256 curto (12 hex chars) do conteúdo de uma seção (RN-03.2)."""
+    normalizado = "\n".join(linha.rstrip() for linha in trecho_markdown.strip().splitlines())
+    return hashlib.sha256(normalizado.encode("utf-8")).hexdigest()[:12]
+
+
 def extrair_secoes_markdown(markdown: str) -> list[SecaoDocumento]:
     """
-    Mapeia todos os cabeçalhos (#, ##, ###) do Markdown com seus intervalos de linha.
+    Mapeia todos os cabeçalhos (#, ##, ###) do Markdown com seus intervalos de linha,
+    prévia econômica (<= 120 caracteres, RN-03.1), contagem de caracteres, hash SHA-256
+    curto para controle de concorrência (RN-03.2) e página inferida.
     """
     linhas = markdown.splitlines()
     cabecalhos: list[tuple[int, int, str]] = []
@@ -64,13 +73,38 @@ def extrair_secoes_markdown(markdown: str) -> list[SecaoDocumento]:
     secoes: list[SecaoDocumento] = []
     for idx, (linha_inicio, nivel, titulo) in enumerate(cabecalhos):
         linha_fim = cabecalhos[idx + 1][0] - 1 if idx + 1 < len(cabecalhos) else len(linhas)
+        fim_efetivo = max(linha_inicio, linha_fim)
+        trecho_linhas = linhas[linha_inicio - 1 : fim_efetivo]
+        trecho_texto = "\n".join(trecho_linhas)
+
+        # Extrai prévia limpa sem marcadores internos limitada a 120 caracteres (RN-03.1)
+        linhas_corpo = [
+            re.sub(r"<!--\s*block:[a-zA-Z0-9_-]+\s*-->", "", l).strip()
+            for l in trecho_linhas[1:]
+        ]
+        texto_corpo_limpo = " ".join(l for l in linhas_corpo if l)
+        previa = texto_corpo_limpo[:120]
+
+        # Infere número da página se houver marcador <!-- block:pX-bY --> próximo
+        pagina_inferida: int | None = None
+        janela_busca = linhas[max(0, linha_inicio - 3) : fim_efetivo]
+        for l_busca in janela_busca:
+            m_pag = re.search(r"<!--\s*block:p(\d+)-", l_busca)
+            if m_pag:
+                pagina_inferida = int(m_pag.group(1))
+                break
+
         secoes.append(
             SecaoDocumento(
                 id=f"sec-{idx + 1}",
                 title=titulo,
                 level=nivel,
                 startLine=linha_inicio,
-                endLine=max(linha_inicio, linha_fim),
+                endLine=fim_efetivo,
+                preview=previa,
+                char_count=len(trecho_texto),
+                content_hash=calcular_hash_secao(trecho_texto),
+                page=pagina_inferida,
             )
         )
     return secoes
@@ -415,6 +449,83 @@ def _converter_bloco_texto(
     return resultado
 
 
+
+def _extrair_tabelas_pagina(
+    pagina: fitz.Page,
+) -> list[tuple[list[float], str, bool]]:
+    """
+    Detecta tabelas estruturadas na página via `page.find_tables()` (RF-06).
+    Retorna lista de tuplas `(bbox, markdown_gfm, read_only)`:
+    - Tabelas simples (>= 2 colunas e >= 2 linhas) são convertidas em Markdown GFM editável.
+    - Tabelas com células mescladas complexas (muitos `None` consecutivos) recebem
+      `read_only=True` para permanecerem intactas no PDF original sem corrupção (RN-06.3).
+    """
+    resultados: list[tuple[list[float], str, bool]] = []
+    try:
+        finder = pagina.find_tables()
+        tabelas = getattr(finder, "tables", None) or []
+    except Exception:
+        return []
+
+    for tabela in tabelas:
+        try:
+            linhas_brutas = tabela.extract()
+            if not linhas_brutas or len(linhas_brutas) < 2:
+                continue
+            num_cols = max((len(r) for r in linhas_brutas if r), default=0)
+            if num_cols < 2:
+                continue
+
+            bbox = [round(float(v), 2) for v in tabela.bbox[:4]]
+            # Ignora retângulos minúsculos ou falsos positivos sem conteúdo textual real
+            if (bbox[2] - bbox[0]) < 80.0 or (bbox[3] - bbox[1]) < 24.0:
+                continue
+
+            total_celulas = sum(len(r) for r in linhas_brutas)
+            celulas_none = sum(1 for r in linhas_brutas for c in r if c is None)
+            celulas_texto = sum(
+                1 for r in linhas_brutas for c in r if c is not None and str(c).strip()
+            )
+            if celulas_texto < 3:
+                continue
+
+            # Heurística RN-06.3: presença relevante de células mescladas (`None`) => somente leitura
+            eh_complexa = total_celulas > 0 and (celulas_none / total_celulas) >= 0.2
+
+            linhas_md: list[str] = []
+            for idx_linha, linha in enumerate(linhas_brutas):
+                celulas_limpas = [
+                    _sanitizar_texto_extraido(str(c or ""))
+                    .replace("\n", " ")
+                    .replace("|", "\\|")
+                    .strip()
+                    for c in linha
+                ]
+                while len(celulas_limpas) < num_cols:
+                    celulas_limpas.append("")
+                linhas_md.append("| " + " | ".join(celulas_limpas) + " |")
+                if idx_linha == 0:
+                    linhas_md.append("| " + " | ".join(["---"] * num_cols) + " |")
+
+            resultados.append((bbox, "\n".join(linhas_md), eh_complexa))
+        except Exception:
+            continue
+
+    return resultados
+
+
+def _bbox_dentro_de_tabela(bbox: list[float], bboxes_tabelas: list[list[float]]) -> bool:
+    """Verifica se o centro de um bloco de texto cai dentro de uma tabela já extraída."""
+    if not bboxes_tabelas or len(bbox) < 4:
+        return False
+    cx = (bbox[0] + bbox[2]) / 2.0
+    cy = (bbox[1] + bbox[3]) / 2.0
+    for tb in bboxes_tabelas:
+        if (tb[0] - 4.0) <= cx <= (tb[2] + 4.0) and (tb[1] - 4.0) <= cy <= (tb[3] + 4.0):
+            return True
+    return False
+
+
 def processar_pdf(
     conteudo_bytes: bytes,
     filename: str,
@@ -481,6 +592,28 @@ def processar_pdf(
         else:
             dados_pagina = pagina.get_text("dict")
             indice_bloco = 0
+            tabelas_pagina = _extrair_tabelas_pagina(pagina)
+            bboxes_tabelas = [t[0] for t in tabelas_pagina]
+
+            for bbox_tab, md_tab, som_leitura in tabelas_pagina:
+                indice_bloco += 1
+                bloco_id = f"p{numero_pagina}-b{indice_bloco}"
+                blocos_layout.append(
+                    BlocoLayout(
+                        id=bloco_id,
+                        page=numero_pagina,
+                        bbox=bbox_tab,
+                        font_size=max(9.0, tamanho_corpo - 1.0),
+                        font_family="sans-serif",
+                        color="#111111",
+                        align="left",
+                        original_markdown=md_tab,
+                        block_type="table",
+                        read_only=som_leitura,
+                    )
+                )
+                elementos_ordenados.append((bbox_tab[1], f"<!-- block:{bloco_id} -->\n{md_tab}"))
+
             for bloco_bruto in dados_pagina.get("blocks", []):
                 if bloco_bruto.get("type") != 0:
                     continue
@@ -489,7 +622,7 @@ def processar_pdf(
                         bloco, tamanho_corpo, largura_pagina
                     )
                     for md_bloco, tam, familia, cor_hex, align, bbox in itens_convertidos:
-                        if not md_bloco:
+                        if not md_bloco or _bbox_dentro_de_tabela(bbox, bboxes_tabelas):
                             continue
 
                         # Ignora cabeçalhos/rodapés fixos nas margens extremas no modo multi-página
