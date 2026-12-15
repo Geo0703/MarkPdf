@@ -404,9 +404,9 @@ def test_marcador_vetorial_acompanha_item_lista_deslocado() -> None:
     doc.close()
 
     parsed = processar_pdf(pdf_original, "marcador-vetorial.pdf")
-    expansao = (
-        "Item superior expandido em varias linhas para empurrar o item com marcador vetorial "
-        "para baixo na pagina sem deixar o ponto antigo solto sobre o texto expandido."
+    expansao = "\n".join(
+        f"Linha adicional {i} empurrando o item com marcador vetorial para baixo."
+        for i in range(1, 6)
     )
     markdown_editado = parsed.markdown.replace("Item superior curto.", expansao)
 
@@ -421,9 +421,10 @@ def test_marcador_vetorial_acompanha_item_lista_deslocado() -> None:
 
     doc_final = fitz.open(stream=pdf_editado, filetype="pdf")
     pos_item = doc_final[0].search_for("Marcador vetorial que deve descer.")[0]
+    assert pos_item.y0 > 140.0, "O bloco com marcador deveria ter descido apos a expansao."
     marcadores_finais = _extrair_marcadores_vetoriais(doc_final[0])
     assert marcadores_finais, "O marcador vetorial deveria ser redesenhado ao lado do item."
-    assert all(m.y0 > 132.0 for m in marcadores_finais)
+    assert all(m.y0 > 140.0 for m in marcadores_finais)
     assert any(pos_item.y0 - 4.0 <= (m.y0 + m.y1) / 2.0 <= pos_item.y1 + 4.0 for m in marcadores_finais)
     doc_final.close()
 
