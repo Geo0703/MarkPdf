@@ -12,6 +12,7 @@ class CachePdfSessao:
     """
     Cache LRU em memória com TTL para armazenar os bytes dos PDFs originais já enviados
     pelo cliente, evitando re-upload de vários MB em Base64 a cada atualização do preview.
+    Suporta descarte sob demanda (`remover`) para privacidade ativa (RF-08) e sessões MCP (RF-03).
     """
 
     def __init__(
@@ -71,6 +72,21 @@ class CachePdfSessao:
 
             self._itens[chave] = (dados, agora + self._ttl_segundos)
             self._total_bytes += len(dados)
+
+    def remover(self, chave: str) -> bool:
+        """
+        Remove imediatamente uma entrada do cache LRU (RF-08 / RN-08.5).
+        Retorna True se a chave existia e foi removida, ou False caso já estivesse ausente.
+        """
+        if not chave:
+            return False
+        with self._lock:
+            entrada = self._itens.pop(chave, None)
+            if entrada is None:
+                return False
+            dados, _ = entrada
+            self._total_bytes = max(0, self._total_bytes - len(dados))
+            return True
 
 
 # Instância compartilhada pelo processo FastAPI
