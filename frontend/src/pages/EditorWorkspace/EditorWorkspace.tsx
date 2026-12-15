@@ -29,6 +29,7 @@ interface EditorWorkspaceProps {
  * Tela 2 do MarkPDF:
  * - Esquerda: edição limpa por blocos (sem exibir <!-- block:... -->).
  * - Direita: visor em <canvas> do PDF real atualizado automaticamente em segundo plano.
+ * - Permite exportar tanto o PDF fiel quanto o Markdown limpo (.md).
  */
 export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
   const [documento, setDocumento] = useState<DocumentoLocal | null>(null);
@@ -39,6 +40,7 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
   const [atualizandoPdf, setAtualizandoPdf] = useState(false);
   const [exportando, setExportando] = useState(false);
   const [processandoOcr, setProcessandoOcr] = useState(false);
+  const [statusServidor, setStatusServidor] = useState<string | null>(null);
   const [abaMobile, setAbaMobile] = useState<'editor' | 'preview'>('editor');
 
   // Referências para controlar debounce independente de auto-save e preview sem conflito
@@ -71,13 +73,15 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
           docAtual.originalPdfBlob,
           docAtual.blocks,
           controller.signal,
-          true // Modo preview: serialização rápida + cache de sessão no servidor
+          true, // Modo preview: serialização rápida + cache de sessão no servidor
+          (mensagem) => setStatusServidor(mensagem)
         );
 
         // Só aplica o resultado se esta ainda for a renderização mais recente
         if (versaoAtual === versaoRenderRef.current && blob.type === 'application/pdf') {
           ultimoMarkdownRenderizadoRef.current = markdownSerializado;
           setPdfRenderizado(blob);
+          setStatusServidor(null);
         }
       } catch (erro) {
         // Ignora cancelamentos intencionais e mantém o último PDF visível em caso de instabilidade
@@ -87,6 +91,7 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
       } finally {
         if (versaoAtual === versaoRenderRef.current) {
           setAtualizandoPdf(false);
+          setStatusServidor(null);
         }
       }
     },
@@ -189,11 +194,27 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
       const arquivo = new File([documento.originalPdfBlob], documento.filename, {
         type: 'application/pdf',
       });
-      const resultado = await converterPdfParaMarkdown(arquivo, 'force');
+      const resultado = await converterPdfParaMarkdown(arquivo, 'force', (mensagem) =>
+        setStatusServidor(mensagem)
+      );
       setBlocos(extrairBlocosLimpos(resultado.markdown, resultado.blocks));
     } finally {
       setProcessandoOcr(false);
+      setStatusServidor(null);
     }
+  };
+
+  /** Exporta o conteúdo atual como arquivo Markdown (.md) limpo, sem marcadores internos de bloco */
+  const handleDownloadMarkdown = () => {
+    if (!documento) return;
+    const markdownLimpo =
+      blocos
+        .map((b) => b.conteudo.trim())
+        .filter(Boolean)
+        .join('\n\n') + '\n';
+    const nomeMd = documento.filename.replace(/\.pdf$/i, '') + '.md';
+    const blobMd = new Blob([markdownLimpo], { type: 'text/markdown;charset=utf-8' });
+    baixarBlobComoArquivo(blobMd, nomeMd);
   };
 
   /** Baixa o PDF final compactado (`preview=false` -> garbage=3, deflate=True) */
@@ -209,7 +230,8 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
         documento.originalPdfBlob,
         documento.blocks,
         undefined,
-        false // Exportação final compactada para download
+        false, // Exportação final compactada para download
+        (mensagem) => setStatusServidor(mensagem)
       );
       if (blob.type === 'application/pdf') {
         ultimoMarkdownRenderizadoRef.current = markdownSerializado;
@@ -218,6 +240,7 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
       baixarBlobComoArquivo(blob, downloadName);
     } finally {
       setExportando(false);
+      setStatusServidor(null);
     }
   };
 
@@ -231,8 +254,10 @@ export function EditorWorkspace({ docId, onVoltar }: EditorWorkspaceProps) {
         filename={documento.filename}
         salvando={salvando}
         processandoOcr={processandoOcr}
+        statusServidor={statusServidor}
         onVoltar={onVoltar}
         onReprocessarOcr={handleReprocessarOcr}
+        onDownloadMarkdown={handleDownloadMarkdown}
       />
 
       <div className="workspace__abas-mobile" role="tablist">
