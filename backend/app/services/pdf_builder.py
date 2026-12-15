@@ -1,4 +1,5 @@
 import base64
+from dataclasses import dataclass
 import re
 import fitz  # PyMuPDF
 from markdown_it import MarkdownIt
@@ -16,6 +17,17 @@ MARGEM_LATERAL_MINIMA = 20.0
 MARGEM_SUPERIOR_CONTINUACAO = 48.0
 MARGEM_INFERIOR_PAGINA_UNICA = 36.0
 PROPORCAO_LIMITE_INFERIOR_MULTIPAGINA = 0.92
+
+
+@dataclass
+class LinhaDivisoria:
+    """Representa uma linha divisória horizontal vetorial detectada na página."""
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    cor: tuple[float, float, float]
+    espessura: float
 
 
 def _extrair_blocos_editados(markdown: str) -> dict[str, str]:
@@ -124,7 +136,6 @@ def _medir_altura_html(html: str, css: str, largura: float, font_size: float = 1
             return 0.0
         return max(0.0, float(rect_preenchido.y1 - rect_preenchido.y0))
     except Exception:
-        # Fallback defensivo caso o Story encontre marcação inesperada
         texto_plano = re.sub(r"<[^>]+>", " ", html).strip()
         chars_por_linha = max(12.0, largura_segura / max(4.5, font_size * 0.55))
         linhas_estimadas = max(1, int(len(texto_plano) / chars_por_linha) + 1)
@@ -148,6 +159,88 @@ def _obter_faixas_imagens_pagina(pagina: fitz.Page) -> list[tuple[float, float]]
         return []
     faixas.sort(key=lambda faixa: faixa[0])
     return faixas
+
+
+def _extrair_linhas_divisorias_horizontais(pagina: fitz.Page) -> list[LinhaDivisoria]:
+    """
+    Detecta linhas divisórias horizontais finas (`page.get_drawings()`, altura <= 4pt e
+    largura >= 35% da página) — cobrindo tanto traços (`stroke`) quanto bordas preenchidas
+    (`fill`, comuns em PDFs gerados por WeasyPrint, Word e Google Docs).
+    """
+    largura_pagina = float(pagina.rect.width)
+    largura_minima = largura_pagina * 0.35
+    linhas: list[LinhaDivisoria] = []
+
+    try:
+        for desenho in pagina.get_drawings():
+            rect_raw = desenho.get("rect")
+            if rect_raw is None:
+                continue
+            rect = fitz.Rect(rect_raw)
+            if rect.width < largura_minima or rect.height > 4.0:
+                continue
+
+            cor_raw = desenho.get("color") or desenho.get("fill")
+            if not cor_raw or len(cor_raw) < 3:
+                cor = (0.15, 0.2, 0.3)
+            else:
+                cor = (float(cor_raw[0]), float(cor_raw[1]), float(cor_raw[2]))
+                # Ignora linhas puramente brancas (fundos ou redactions anteriores)
+                if cor[0] > 0.96 and cor[1] > 0.96 and cor[2] > 0.96:
+                    continue
+
+            largura_traco = desenho.get("width")
+            espessura = float(largura_traco) if largura_traco else float(rect.height)
+            espessura = min(max(0.6, espessura), 3.0)
+
+            linhas.append(
+                LinhaDivisoria(
+                    x0=float(rect.x0),
+                    y0=float(rect.y0),
+                    x1=float(rect.x1),
+                    y1=float(rect.y1),
+                    cor=cor,
+                    espessura=espessura,
+                )
+            )
+    except Exception:
+        return []
+
+    linhas.sort(key=lambda item: item.y0)
+    return linhas
+
+
+def _mapear_divisorias_por_bloco(
+    blocos_pagina: list[BlocoLayout],
+    linhas_divisorias: list[LinhaDivisoria],
+) -> dict[int, tuple[LinhaDivisoria, float]]:
+    """
+    Associa cada linha divisória horizontal ao bloco imediatamente acima dela (até 14pt
+    abaixo do `bbox[3]` original), guardando o espaçamento original `(linha, gap_linha)`.
+    """
+    mapa: dict[int, tuple[LinhaDivisoria, float]] = {}
+    usadas: set[int] = set()
+
+    for idx_bloco, bloco in enumerate(blocos_pagina):
+        y1_bloco = float(bloco.bbox[3])
+        proximo_y0 = (
+            float(blocos_pagina[idx_bloco + 1].bbox[1])
+            if idx_bloco + 1 < len(blocos_pagina)
+            else float("inf")
+        )
+        for idx_linha, linha in enumerate(linhas_divisorias):
+            if idx_linha in usadas:
+                continue
+            if (
+                y1_bloco - 2.0 <= linha.y0 <= y1_bloco + 14.0
+                and linha.y0 < proximo_y0 - 1.0
+            ):
+                gap_linha = max(2.0, linha.y0 - y1_bloco)
+                mapa[idx_bloco] = (linha, gap_linha)
+                usadas.add(idx_linha)
+                break
+
+    return mapa
 
 
 def _ajustar_y_evitando_imagens(
@@ -177,7 +270,6 @@ def _largura_segura_bloco(
     x0 = max(MARGEM_LATERAL_MINIMA, float(bloco.bbox[0]) - 1.0)
     x1_original = min(largura_pagina - MARGEM_LATERAL_MINIMA, float(bloco.bbox[2]) + 6.0)
 
-    # Verifica se existe coluna vizinha à direita na mesma faixa vertical do bloco
     vizinho_direita: float | None = None
     if blocos_pagina:
         y0_b, y1_b = float(bloco.bbox[1]), float(bloco.bbox[3])
@@ -225,7 +317,6 @@ def _dividir_markdown_para_caber(
     if not texto or altura_disponivel <= 12.0:
         return "", texto
 
-    # 1. Tenta dividir respeitando parágrafos/linhas inteiras
     linhas = texto.splitlines()
     if len(linhas) > 1:
         melhor_idx = 0
@@ -244,7 +335,6 @@ def _dividir_markdown_para_caber(
             restante = "\n".join(linhas[melhor_idx:]).strip()
             return parte, restante
 
-    # 2. Fallback: busca binária por palavras para um único parágrafo gigante
     palavras = texto.split()
     if len(palavras) <= 1:
         return texto, ""
@@ -304,12 +394,11 @@ def _processar_pagina_com_reflow_cirurgico(
 ) -> None:
     """
     Aplica Patching In-Place com Reflow Cirúrgico e Paginação Automática em uma página:
-    - Blocos não editados que não sofrem colisão vertical permanecem 100% intocados
-      (absorvendo pequenos deslocamentos no espaço em branco entre seções).
-    - Blocos que colidem com um bloco expandido acima são deslocados apenas o necessário,
-      pulando faixas ocupadas por imagens na página original.
-    - Quando o conteúdo ultrapassa o limite inferior da página, cria páginas de continuação
-      automaticamente sem truncar texto.
+    - Blocos não editados que não sofrem colisão vertical permanecem 100% intocados.
+    - Linhas divisórias horizontais associadas a títulos/blocos deslocados são apagadas
+      na posição antiga e redesenhadas acompanhando o bloco no mesmo deslocamento Δy.
+    - Blocos em reflow desviam automaticamente de faixas ocupadas por imagens.
+    - Quando o limite inferior da página é ultrapassado, cria páginas de continuação.
     """
     pagina_origem = doc[indice_pagina]
     largura_pagina = float(pagina_origem.rect.width)
@@ -319,17 +408,19 @@ def _processar_pagina_com_reflow_cirurgico(
     )
     altura_util_pagina = max(100.0, limite_inferior - margem_superior)
     faixas_imagens_origem = _obter_faixas_imagens_pagina(pagina_origem)
+    linhas_divisorias = _extrair_linhas_divisorias_horizontais(pagina_origem)
+    divisorias_por_bloco = _mapear_divisorias_por_bloco(blocos_pagina, linhas_divisorias)
 
-    # Passo 1 (Simulação): identifica exatamente quais blocos precisam ser redatados e redesenhados.
-    # Assim, se o crescimento de um parágrafo for absorvido pelo espaço em branco antes da próxima
-    # seção, as seções abaixo (incluindo divisórias e diagramas) não são tocadas.
+    # Passo 1 (Simulação): identifica blocos afetados e linhas divisórias que precisam mover
     indices_afetados: list[int] = []
     posicoes_y_iniciais: dict[int, float] = {}
+    divisorias_a_mover: dict[int, tuple[LinhaDivisoria, float]] = {}
     cursor_colisao_y = 0.0
     estourou_pagina = False
 
     for idx, bloco in enumerate(blocos_pagina):
         y0_orig = float(bloco.bbox[1])
+        y1_orig = float(bloco.bbox[3])
         eh_modificado = bloco.id in modificados_ids
         eh_empurrado = estourou_pagina or (cursor_colisao_y > 0.0 and y0_orig < cursor_colisao_y)
 
@@ -342,6 +433,8 @@ def _processar_pagina_com_reflow_cirurgico(
 
         texto_bloco = conteudos_por_id[bloco.id].strip()
         if not texto_bloco:
+            if idx in divisorias_por_bloco:
+                divisorias_a_mover[idx] = divisorias_por_bloco[idx]
             continue
 
         x0_seg, x1_seg = _largura_segura_bloco(bloco, largura_pagina, blocos_pagina)
@@ -350,20 +443,30 @@ def _processar_pagina_com_reflow_cirurgico(
         altura_real = _medir_altura_html(html_bloco, css_bloco, x1_seg - x0_seg, bloco.font_size)
         altura_caixa = altura_real + FOLGA_ALTURA_BLOCO
 
+        extra_divisoria = 0.0
+        if idx in divisorias_por_bloco:
+            linha_div, gap_div = divisorias_por_bloco[idx]
+            delta_y_previsto = (y0_novo + altura_real) - y1_orig
+            if estourou_pagina or abs(y0_novo - y0_orig) > 1.5 or delta_y_previsto > 2.0:
+                divisorias_a_mover[idx] = (linha_div, gap_div)
+                extra_divisoria = gap_div + linha_div.espessura + 2.0
+
         if not estourou_pagina:
             y0_ajustado = _ajustar_y_evitando_imagens(y0_novo, altura_caixa, faixas_imagens_origem)
             posicoes_y_iniciais[idx] = y0_ajustado
-            y1_novo = y0_ajustado + altura_real
+            y1_novo = y0_ajustado + altura_real + extra_divisoria
 
             if y1_novo + FOLGA_ALTURA_BLOCO > limite_inferior:
                 estourou_pagina = True
+                if idx in divisorias_por_bloco:
+                    divisorias_a_mover[idx] = divisorias_por_bloco[idx]
             else:
                 cursor_colisao_y = y1_novo + GAP_MINIMO_COLISAO
 
     if not indices_afetados:
         return
 
-    # Passo 2 (Redaction): apaga na página original APENAS os blocos efetivamente afetados
+    # Passo 2a (Redaction de texto): apaga apenas os blocos de texto afetados sem tocar arte vetorial
     for idx in indices_afetados:
         bloco = blocos_pagina[idx]
         x0, y0, x1, y1 = bloco.bbox[:4]
@@ -371,9 +474,29 @@ def _processar_pagina_com_reflow_cirurgico(
             _retangulo_seguro(max(0.0, x0 - 1.0), max(0.0, y0 - 1.0), x1 + 2.0, y1 + 1.0),
             fill=(1, 1, 1),
         )
-    pagina_origem.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE)
+    pagina_origem.apply_redactions(
+        images=fitz.PDF_REDACT_IMAGE_NONE,
+        graphics=fitz.PDF_REDACT_LINE_ART_NONE,
+    )
 
-    # Passo 3 (Renderização): desenha cada bloco afetado na posição exata (ou cria páginas de continuação)
+    # Passo 2b (Redaction de divisórias movidas): remove somente as linhas horizontais que
+    # acompanharão blocos deslocados, sem apagar nenhum texto nem imagem.
+    if divisorias_a_mover:
+        for linha_div, _ in divisorias_a_mover.values():
+            rect_linha = fitz.Rect(
+                max(0.0, linha_div.x0 - 2.0),
+                max(0.0, linha_div.y0 - 2.0),
+                min(largura_pagina, linha_div.x1 + 2.0),
+                min(altura_pagina, linha_div.y1 + 2.0),
+            )
+            pagina_origem.add_redact_annot(rect_linha, fill=(1, 1, 1))
+        pagina_origem.apply_redactions(
+            images=fitz.PDF_REDACT_IMAGE_NONE,
+            graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,
+            text=fitz.PDF_REDACT_TEXT_NONE,
+        )
+
+    # Passo 3 (Renderização): desenha blocos afetados e redesenha suas linhas divisórias deslocadas
     pagina_atual = pagina_origem
     indice_pagina_atual = indice_pagina
     na_pagina_origem = True
@@ -426,7 +549,7 @@ def _processar_pagina_com_reflow_cirurgico(
                     html_restante,
                     css_bloco,
                 )
-                cursor_y += altura_necessaria + GAP_MINIMO_COLISAO
+                cursor_y += altura_necessaria
                 break
 
             # Caso 2: não cabe no restante da página atual, mas cabe inteiro em uma página limpa
@@ -439,7 +562,7 @@ def _processar_pagina_com_reflow_cirurgico(
                 ) = _criar_pagina_continuacao()
                 continue
 
-            # Caso 3: bloco maior que o espaço disponível (ou maior que 1 página inteira) — divide sem truncar
+            # Caso 3: bloco maior que o espaço disponível — divide sem truncar
             parte_md, proximo_restante = _dividir_markdown_para_caber(
                 restante_md,
                 css_bloco,
@@ -458,7 +581,6 @@ def _processar_pagina_com_reflow_cirurgico(
                         na_pagina_origem,
                     ) = _criar_pagina_continuacao()
                     continue
-                # Fallback extremo de segurança (evita loop infinito)
                 pagina_atual.insert_htmlbox(
                     _retangulo_seguro(x0_seg, cursor_y, x1_seg, limite_inferior),
                     html_restante,
@@ -489,7 +611,21 @@ def _processar_pagina_com_reflow_cirurgico(
                     na_pagina_origem,
                 ) = _criar_pagina_continuacao()
             else:
-                cursor_y += altura_parte + GAP_MINIMO_COLISAO
+                cursor_y += altura_parte
+
+        # Redesenha a linha divisória horizontal associada logo abaixo da nova posição do bloco
+        if idx in divisorias_a_mover:
+            linha_div, gap_div = divisorias_a_mover[idx]
+            y_linha_nova = min(limite_inferior - 2.0, cursor_y + gap_div)
+            pagina_atual.draw_line(
+                fitz.Point(linha_div.x0, y_linha_nova),
+                fitz.Point(linha_div.x1, y_linha_nova),
+                color=linha_div.cor,
+                width=linha_div.espessura,
+            )
+            cursor_y = y_linha_nova + linha_div.espessura + 2.0
+
+        cursor_y += GAP_MINIMO_COLISAO
 
 
 def aplicar_patch_pdf_original(
@@ -499,8 +635,8 @@ def aplicar_patch_pdf_original(
     """
     Aplica Patching In-Place com Reflow Cirúrgico e Paginação Automática no PDF original:
     - Páginas e seções sem edição nem colisão permanecem 100% intocadas.
-    - Blocos que crescem deslocam apenas os blocos imediatamente abaixo, absorvendo
-      a diferença no espaço em branco entre seções e pulando faixas de imagens.
+    - Blocos que crescem deslocam apenas os blocos imediatamente abaixo e suas linhas
+      divisórias horizontais, absorvendo a diferença no espaço em branco e desviando de imagens.
     - Quando o limite inferior da página é ultrapassado, cria páginas de continuação.
     - Em modo `preview=True`, serializa sem garbage collection/recompactação pesada.
     """
@@ -516,7 +652,6 @@ def aplicar_patch_pdf_original(
     blocos_editados = _extrair_blocos_editados(payload.markdown)
     md_parser = MarkdownIt("commonmark", {"breaks": True, "html": False}).enable("table")
 
-    # Agrupa todos os blocos válidos por página na ordem vertical de leitura
     blocos_por_pagina: dict[int, list[BlocoLayout]] = {}
     for bloco in payload.blocks:
         if len(bloco.bbox) < 4:
@@ -526,8 +661,6 @@ def aplicar_patch_pdf_original(
     for lista in blocos_por_pagina.values():
         lista.sort(key=lambda b: (b.bbox[1], b.bbox[0]))
 
-    # Percorre páginas em ordem decrescente para que inserções de páginas de continuação
-    # nunca desloquem o índice das páginas anteriores que ainda serão processadas.
     for numero_pagina in sorted(blocos_por_pagina.keys(), reverse=True):
         if numero_pagina < 1 or numero_pagina > total_paginas_original:
             continue
@@ -555,7 +688,6 @@ def aplicar_patch_pdf_original(
             md_parser=md_parser,
         )
 
-    # Modo preview evita garbage collection e recompactação pesada (muito mais rápido no Render)
     if payload.preview:
         saida = doc.tobytes(garbage=0, deflate=False)
     else:
