@@ -24,6 +24,10 @@ export interface ParsePdfResponse {
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 const USE_MOCK = (import.meta.env.VITE_USE_MOCK ?? 'true') === 'true';
 
+/** Intervalos progressivos (ms) para absorver o cold start do Render Free sem erro ao usuário */
+const ATRASOS_RETRY_COLD_START_MS = [2500, 5000, 8000];
+const STATUS_TRANSITORIOS_COLD_START = new Set([502, 503, 504]);
+
 /**
  * Caches em memória para evitar re-codificar Base64 e re-calcular hash do mesmo PDF
  * a cada atualização em tempo real durante a sessão.
@@ -31,6 +35,68 @@ const USE_MOCK = (import.meta.env.VITE_USE_MOCK ?? 'true') === 'true';
 const cacheBase64PorBlob = new WeakMap<Blob, Promise<string>>();
 const cacheHashPorBlob = new WeakMap<Blob, Promise<string>>();
 const chavesJaEnviadasAoServidor = new Set<string>();
+
+/** Aguarda um intervalo em milissegundos respeitando cancelamento via AbortSignal. */
+function aguardarComAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Operação cancelada.', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', aoCancelar);
+      resolve();
+    }, ms);
+    const aoCancelar = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Operação cancelada.', 'AbortError'));
+    };
+    signal?.addEventListener('abort', aoCancelar, { once: true });
+  });
+}
+
+/**
+ * Executa `fetch` com retry automático para absorver o cold start do Render Free
+ * (erros de rede `Failed to fetch` ou HTTP 502/503/504), notificando a UI via `onStatus`.
+ */
+async function fetchComRetryColdStart(
+  url: string,
+  criarInit: () => RequestInit,
+  onStatus?: (mensagem: string) => void,
+  signal?: AbortSignal
+): Promise<Response> {
+  let ultimoErro: unknown = null;
+
+  for (let tentativa = 0; tentativa <= ATRASOS_RETRY_COLD_START_MS.length; tentativa += 1) {
+    try {
+      const resposta = await fetch(url, criarInit());
+      if (
+        !STATUS_TRANSITORIOS_COLD_START.has(resposta.status) ||
+        tentativa === ATRASOS_RETRY_COLD_START_MS.length
+      ) {
+        return resposta;
+      }
+      onStatus?.('Acordando servidor...');
+      await aguardarComAbort(ATRASOS_RETRY_COLD_START_MS[tentativa], signal);
+    } catch (erro) {
+      if (erro instanceof DOMException && erro.name === 'AbortError') {
+        throw erro;
+      }
+      ultimoErro = erro;
+      if (tentativa === ATRASOS_RETRY_COLD_START_MS.length) {
+        break;
+      }
+      onStatus?.('Acordando servidor...');
+      await aguardarComAbort(ATRASOS_RETRY_COLD_START_MS[tentativa], signal);
+    }
+  }
+
+  throw new Error(
+    ultimoErro instanceof Error
+      ? 'O servidor está iniciando ou indisponível no momento. Tente novamente em alguns segundos.'
+      : 'Falha de conexão com o servidor.'
+  );
+}
 
 /** Converte um Blob (PDF original) para string Base64 pura sem prefixo data:, com cache. */
 function blobParaBase64(blob: Blob): Promise<string> {
@@ -99,10 +165,12 @@ export async function verificarSaudeApi(): Promise<boolean> {
 
 /**
  * Envia um arquivo PDF para conversão em Markdown estruturado + mapa de blocos + imagens.
+ * Inclui retry automático com feedback amigável para absorver cold start do Render Free.
  */
 export async function converterPdfParaMarkdown(
   arquivo: File,
-  ocrMode: 'auto' | 'force' | 'off' = 'auto'
+  ocrMode: 'auto' | 'force' | 'off' = 'auto',
+  onStatus?: (mensagem: string) => void
 ): Promise<ParsePdfResponse> {
   if (USE_MOCK) {
     await new Promise((resolve) => setTimeout(resolve, 600));
@@ -128,19 +196,24 @@ export async function converterPdfParaMarkdown(
     };
   }
 
-  const formData = new FormData();
-  formData.append('file', arquivo);
-  formData.append('ocr_mode', ocrMode);
-  formData.append('ocr_lang', 'por+eng');
-
-  const resposta = await fetch(`${API_URL}/api/pdf/parse`, {
-    method: 'POST',
-    body: formData,
-  });
+  const resposta = await fetchComRetryColdStart(
+    `${API_URL}/api/pdf/parse`,
+    () => {
+      const formData = new FormData();
+      formData.append('file', arquivo);
+      formData.append('ocr_mode', ocrMode);
+      formData.append('ocr_lang', 'por+eng');
+      return {
+        method: 'POST',
+        body: formData,
+      };
+    },
+    onStatus
+  );
 
   if (!resposta.ok) {
     const erro = await resposta.json().catch(() => ({ message: 'Falha ao processar PDF.' }));
-    throw new Error(erro.message || 'Erro inesperado ao converter o arquivo.');
+    throw new Error(erro.detail || erro.message || 'Erro inesperado ao converter o arquivo.');
   }
 
   return resposta.json();
@@ -150,6 +223,7 @@ export async function converterPdfParaMarkdown(
  * Exporta o PDF aplicando Patching In-Place com Reflow Dinâmico diretamente no PDF original.
  * - Utiliza cache de sessão (`pdf_cache_key`) para evitar reenvio de MBs em Base64 a cada edição.
  * - Se o servidor retornar HTTP 410 (cache expirado/reiniciado), reenvia o Base64 automaticamente.
+ * - Inclui retry automático para cold start do Render Free (`onStatus`).
  * - Quando `preview=true`, solicita serialização rápida sem recompactação pesada.
  */
 export async function exportarMarkdownParaPdf(
@@ -159,7 +233,8 @@ export async function exportarMarkdownParaPdf(
   originalPdfBlob?: Blob,
   blocks?: BlocoLayout[],
   signal?: AbortSignal,
-  preview = false
+  preview = false,
+  onStatus?: (mensagem: string) => void
 ): Promise<{ blob: Blob; downloadName: string }> {
   const nomeSaida = filename.replace(/\.pdf$/i, '') + '-editado.pdf';
 
@@ -180,32 +255,39 @@ export async function exportarMarkdownParaPdf(
         ? await blobParaBase64(originalPdfBlob)
         : undefined;
 
-    return fetch(`${API_URL}/api/pdf/export`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal,
-      body: JSON.stringify({
-        filename: nomeSaida,
-        markdown,
-        // No modo Patching In-Place as imagens já estão no PDF original, evitando trafegar Base64 à toa
-        assets: usaPatchOriginal
-          ? []
-          : assets.map((a) => ({
-              id: a.assetId,
-              mime_type: a.mimeType,
-              data_base64: a.dataBase64,
-            })),
-        options: {
-          page_size: 'A4',
-          margin_mm: 20,
-          theme: 'clean',
-        },
-        original_pdf_base64: originalPdfBase64,
-        pdf_cache_key: pdfCacheKey,
-        preview,
-        blocks: blocks ?? [],
-      }),
+    const corpoJson = JSON.stringify({
+      filename: nomeSaida,
+      markdown,
+      // No modo Patching In-Place as imagens já estão no PDF original, evitando trafegar Base64 à toa
+      assets: usaPatchOriginal
+        ? []
+        : assets.map((a) => ({
+            id: a.assetId,
+            mime_type: a.mimeType,
+            data_base64: a.dataBase64,
+          })),
+      options: {
+        page_size: 'A4',
+        margin_mm: 20,
+        theme: 'clean',
+      },
+      original_pdf_base64: originalPdfBase64,
+      pdf_cache_key: pdfCacheKey,
+      preview,
+      blocks: blocks ?? [],
     });
+
+    return fetchComRetryColdStart(
+      `${API_URL}/api/pdf/export`,
+      () => ({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: corpoJson,
+      }),
+      onStatus,
+      signal
+    );
   };
 
   const jaEmCache = Boolean(pdfCacheKey && chavesJaEnviadasAoServidor.has(pdfCacheKey));
