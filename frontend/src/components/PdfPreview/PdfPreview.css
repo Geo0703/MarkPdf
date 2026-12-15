@@ -47,6 +47,7 @@
 .pdf-preview__controles {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.45rem;
 }
 
@@ -101,6 +102,12 @@
   text-decoration: none;
 }
 
+.pdf-preview__botao--ativo {
+  background-color: var(--cor-primaria);
+  border-color: var(--cor-primaria);
+  color: #ffffff;
+}
+
 .pdf-preview__botao--icone {
   padding: 0.25rem 0.4rem;
 }
@@ -114,9 +121,65 @@
   background-color: var(--cor-fundo-pagina);
 }
 
+.pdf-preview__botao--ativo:hover:not(:disabled) {
+  background-color: var(--cor-primaria-hover);
+}
+
 .pdf-preview__botao:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* Barra de ajuste fino de overlays percentuais (RF-06) */
+.pdf-preview__overlays-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.45rem 0.9rem;
+  background-color: #eff6ff;
+  border-bottom: 1px solid #bfdbfe;
+  font-size: 0.73rem;
+}
+
+.pdf-preview__overlays-titulo {
+  font-weight: 700;
+  color: #1e3a8a;
+}
+
+.pdf-preview__overlay-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0.5rem;
+  background-color: var(--cor-superficie);
+  border: 1px solid #93c5fd;
+  border-radius: var(--raio-pequeno);
+  color: var(--cor-texto-principal);
+}
+
+.pdf-preview__overlay-chip label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  font-weight: 600;
+}
+
+.pdf-preview__overlay-chip input {
+  width: 40px;
+  padding: 0.1rem 0.25rem;
+  border: 1px solid var(--cor-borda);
+  border-radius: 4px;
+  font-size: 0.72rem;
+}
+
+.pdf-preview__overlay-remover {
+  background: transparent;
+  border: none;
+  color: var(--cor-erro-texto);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
 }
 
 /* Área rolável com suporte suave a toque no celular */

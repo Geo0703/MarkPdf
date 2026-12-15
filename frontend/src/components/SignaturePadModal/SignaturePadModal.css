@@ -1,0 +1,207 @@
+/* Modal de assinatura e inserção de imagens (RF-06 — Metodologia BEM) */
+.signature-pad {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background-color: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.signature-pad__caixa {
+  width: 100%;
+  max-width: 600px;
+  background-color: var(--cor-superficie);
+  border-radius: var(--raio-grande);
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.25);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.signature-pad__cabecalho {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.95rem 1.2rem;
+  border-bottom: 1px solid var(--cor-borda);
+}
+
+.signature-pad__titulo {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.signature-pad__fechar {
+  background: transparent;
+  border: none;
+  color: var(--cor-texto-secundario);
+  cursor: pointer;
+}
+
+.signature-pad__abas {
+  display: flex;
+  gap: 0.4rem;
+  padding: 0.65rem 1.2rem;
+  background-color: #f8fafc;
+  border-bottom: 1px solid var(--cor-borda);
+}
+
+.signature-pad__aba {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.4rem 0.75rem;
+  border-radius: var(--raio-pequeno);
+  border: 1px solid var(--cor-borda);
+  background-color: var(--cor-superficie);
+  color: var(--cor-texto-secundario);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.signature-pad__aba--ativa {
+  background-color: var(--cor-primaria);
+  border-color: var(--cor-primaria);
+  color: #ffffff;
+}
+
+.signature-pad__corpo {
+  padding: 1rem 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.signature-pad__linha-opcoes {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  font-size: 0.82rem;
+}
+
+.signature-pad__campo {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 600;
+}
+
+.signature-pad__numero {
+  width: 60px;
+  padding: 0.25rem 0.45rem;
+  border: 1px solid var(--cor-borda);
+  border-radius: var(--raio-pequeno);
+}
+
+.signature-pad__cores {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.signature-pad__cor {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.signature-pad__cor--ativa {
+  border-color: #60a5fa;
+  transform: scale(1.1);
+}
+
+.signature-pad__limpar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--raio-pequeno);
+  border: 1px solid var(--cor-borda);
+  background-color: var(--cor-superficie);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.signature-pad__canvas-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.signature-pad__canvas {
+  width: 100%;
+  height: 180px;
+  border: 1.5px dashed var(--cor-borda-tracejada);
+  border-radius: var(--raio-medio);
+  background-color: #ffffff;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.signature-pad__dica {
+  font-size: 0.74rem;
+  color: var(--cor-texto-secundario);
+}
+
+.signature-pad__upload {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.25rem;
+  border: 1.5px dashed var(--cor-borda-tracejada);
+  border-radius: var(--raio-medio);
+}
+
+.signature-pad__erro {
+  font-size: 0.8rem;
+  color: var(--cor-erro-texto);
+}
+
+.signature-pad__preview-img {
+  max-width: 100%;
+  max-height: 140px;
+  object-fit: contain;
+}
+
+.signature-pad__rodape {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.85rem 1.2rem;
+  border-top: 1px solid var(--cor-borda);
+  background-color: #f8fafc;
+}
+
+.signature-pad__botao {
+  padding: 0.5rem 0.95rem;
+  border-radius: var(--raio-pequeno);
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.signature-pad__botao--primario {
+  background-color: var(--cor-primaria);
+  color: #ffffff;
+  border: none;
+}
+
+.signature-pad__botao--secundario {
+  background-color: var(--cor-superficie);
+  color: var(--cor-texto-principal);
+  border: 1px solid var(--cor-borda);
+}
+
+.signature-pad__botao:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

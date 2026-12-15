@@ -1,0 +1,166 @@
+/* Gaveta organizadora de páginas (RF-05 — Metodologia BEM) */
+.page-organizer {
+  background-color: #f8fafc;
+  border-bottom: 1px solid var(--cor-borda);
+  padding: 0.7rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.page-organizer__topo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.page-organizer__titulo {
+  font-size: 0.82rem;
+  color: var(--cor-texto-principal);
+}
+
+.page-organizer__topo-acoes {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.page-organizer__botao {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: var(--raio-pequeno);
+  border: 1px solid var(--cor-borda);
+  background-color: var(--cor-superficie);
+  color: var(--cor-texto-principal);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.page-organizer__botao--primario {
+  background-color: var(--cor-primaria);
+  border-color: var(--cor-primaria);
+  color: #ffffff;
+}
+
+.page-organizer__botao:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.page-organizer__fechar {
+  background: transparent;
+  border: none;
+  color: var(--cor-texto-secundario);
+  cursor: pointer;
+  padding: 0.25rem;
+}
+
+.page-organizer__merge-lista {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  font-size: 0.74rem;
+  color: var(--cor-texto-secundario);
+}
+
+.page-organizer__merge-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 999px;
+  background-color: var(--cor-info-fundo);
+  color: var(--cor-info-texto);
+  font-weight: 600;
+}
+
+.page-organizer__merge-remover {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.page-organizer__grade {
+  display: flex;
+  gap: 0.65rem;
+  overflow-x: auto;
+  padding-bottom: 0.25rem;
+}
+
+.page-organizer__aviso {
+  font-size: 0.8rem;
+  color: var(--cor-texto-secundario);
+  padding: 0.5rem 0;
+}
+
+.page-organizer__card {
+  flex: 0 0 116px;
+  background-color: var(--cor-superficie);
+  border: 1px solid var(--cor-borda);
+  border-radius: var(--raio-pequeno);
+  padding: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: grab;
+}
+
+.page-organizer__thumb-wrap {
+  width: 92px;
+  height: 118px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: #e2e8f0;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.page-organizer__thumb {
+  max-width: 100%;
+  max-height: 100%;
+  transition: transform 0.15s ease;
+}
+
+.page-organizer__rotulo {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--cor-texto-secundario);
+  text-align: center;
+}
+
+.page-organizer__controles {
+  display: flex;
+  gap: 0.22rem;
+}
+
+.page-organizer__ctrl {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  border: 1px solid var(--cor-borda);
+  background-color: #f8fafc;
+  color: var(--cor-texto-principal);
+  cursor: pointer;
+}
+
+.page-organizer__ctrl--perigo {
+  color: var(--cor-erro-texto);
+}
+
+.page-organizer__ctrl:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

@@ -4,12 +4,14 @@ import re
 import fitz  # PyMuPDF
 from markdown_it import MarkdownIt
 from weasyprint import HTML
-from app.schemas.pdf_schemas import BlocoLayout, ExportPdfRequest
+from app.schemas.pdf_schemas import BlocoLayout, ExportPdfRequest, OverlayItem, SecurityOptions
 
 REGEX_MARCADOR_BLOCO = re.compile(r"<!--\s*block:([a-zA-Z0-9_-]+)\s*-->")
 REGEX_IMAGEM_ASSET = re.compile(r"!\[[^\]]*\]\(asset://[^)]+\)")
 REGEX_ITEM_NUMERADO_NAO_UM = re.compile(r"^(\s*)([2-9]|\d{2,})\.\s+", re.MULTILINE)
 REGEX_INICIO_ESTRUTURAL = re.compile(r"^\s*(#{1,6}\s|[-*+•]\s|\d+[\.\)]\s|[a-zA-Z]\)\s)")
+REGEX_TARJA_LGPD = re.compile(r"\|\|(.+?)\|\|", re.DOTALL)
+LIMITE_OVERLAY_BYTES = 2 * 1024 * 1024  # 2 MB por overlay (RN-06.2)
 
 # Folgas e limites padrão usados no motor de reflow dinâmico e paginação automática
 FOLGA_ALTURA_BLOCO = 3.0
@@ -96,9 +98,42 @@ def _preservar_numeracao_lista_isolada(markdown_bloco: str) -> str:
     return markdown_bloco
 
 
+def _possui_tarja_lgpd(markdown_bloco: str) -> bool:
+    """Verifica se o bloco contém ao menos um trecho marcado com `||texto sensível||`."""
+    return bool(REGEX_TARJA_LGPD.search(markdown_bloco))
+
+
+def _aplicar_tarjas_lgpd_em_markdown(markdown_bloco: str) -> str:
+    """
+    Substitui cada `||dado sensível||` por um placeholder neutro antes de renderizar
+    o HTML, garantindo que o texto censurado NUNCA seja reinserido na camada de texto
+    do PDF exportado (RN-08.1).
+    """
+    def _mascarar(match: re.Match[str]) -> str:
+        comprimento = max(4, min(28, len(match.group(1).strip())))
+        return f"MARKPDFTARJA{comprimento}FIM"
+
+    return REGEX_TARJA_LGPD.sub(_mascarar, markdown_bloco)
+
+
+def _substituir_placeholders_tarja_html(html_renderizado: str) -> str:
+    """Converte placeholders temporários de tarja em blocos pretos sólidos (sem texto sensível)."""
+    def _criar_tarja(match: re.Match[str]) -> str:
+        largura_chars = max(4, min(28, int(match.group(1))))
+        espacos = "&nbsp;" * max(4, largura_chars // 2)
+        return (
+            '<span style="background-color:#000000;color:#000000;'
+            'padding:0 2pt;">' + espacos + "</span>"
+        )
+
+    return re.sub(r"MARKPDFTARJA(\d+)FIM", _criar_tarja, html_renderizado)
+
+
 def _renderizar_markdown_bloco(md_parser: MarkdownIt, markdown_bloco: str) -> str:
-    """Converte o Markdown de um bloco para HTML preservando numeração isolada."""
-    return md_parser.render(_preservar_numeracao_lista_isolada(markdown_bloco))
+    """Converte o Markdown de um bloco para HTML preservando numeração isolada e tarjas LGPD."""
+    tratado = _aplicar_tarjas_lgpd_em_markdown(_preservar_numeracao_lista_isolada(markdown_bloco))
+    html_out = md_parser.render(tratado)
+    return _substituir_placeholders_tarja_html(html_out)
 
 
 def _montar_css_bloco(bloco: BlocoLayout) -> str:
@@ -123,6 +158,9 @@ def _montar_css_bloco(bloco: BlocoLayout) -> str:
     h1, h2, h3 {{ font-weight: bold; }}
     ul, ol {{ padding-left: 14pt; }}
     li {{ margin-bottom: 1pt; }}
+    table {{ width: 100%; border-collapse: collapse; margin: 2pt 0; }}
+    th, td {{ border: 0.6pt solid #94a3b8; padding: 3pt 5pt; text-align: left; }}
+    th {{ background-color: #f1f5f9; font-weight: bold; }}
     """
 
 
@@ -1045,6 +1083,94 @@ def _processar_pagina_com_reflow_cirurgico(
         cursor_y += GAP_MINIMO_COLISAO
 
 
+
+def _aplicar_overlays_doc(doc: fitz.Document, overlays: list[OverlayItem]) -> None:
+    """
+    Insere imagens e assinaturas PNG/JPEG sobre as páginas do PDF usando coordenadas
+    percentuais (`x_pct`, `y_pct`, `width_pct`, `height_pct`), independentes do zoom (RN-06.1).
+    Valida limite de 2 MB por imagem e no máximo 10 overlays (RN-06.2).
+    """
+    if not overlays:
+        return
+    if len(overlays) > 10:
+        raise ValueError("Máximo de 10 overlays permitidos por documento.")
+
+    total_paginas = len(doc)
+    for item in overlays:
+        if item.page < 1 or item.page > total_paginas:
+            continue
+        dados_b64 = item.data_base64.split(",", 1)[-1]
+        img_bytes = base64.b64decode(dados_b64)
+        if len(img_bytes) > LIMITE_OVERLAY_BYTES:
+            raise ValueError(f"Overlay '{item.id}' excede o limite de 2 MB.")
+
+        pagina = doc[item.page - 1]
+        largura = float(pagina.rect.width)
+        altura = float(pagina.rect.height)
+
+        x0 = (item.x_pct / 100.0) * largura
+        y0 = (item.y_pct / 100.0) * altura
+        x1 = min(largura, x0 + (item.width_pct / 100.0) * largura)
+        y1 = min(altura, y0 + (item.height_pct / 100.0) * altura)
+
+        rect = fitz.Rect(x0, y0, max(x0 + 8.0, x1), max(y0 + 8.0, y1))
+        pagina.insert_image(rect, stream=img_bytes, keep_proportion=True, overlay=True)
+
+
+def _serializar_doc_com_seguranca(
+    doc: fitz.Document,
+    preview: bool,
+    security: SecurityOptions | None,
+) -> bytes:
+    """
+    Serializa o documento PDF:
+    - Em modo `preview=True`: sem compactação pesada e sem senha (RN-08.2).
+    - Em modo `preview=False`: compactação otimizada e criptografia AES-256 opcional (RN-08.3).
+    """
+    if preview:
+        return doc.tobytes(garbage=0, deflate=False)
+
+    if security and security.user_password:
+        permissoes = fitz.PDF_PERM_ACCESSIBILITY
+        if security.allow_print:
+            permissoes |= fitz.PDF_PERM_PRINT
+        if security.allow_copy:
+            permissoes |= fitz.PDF_PERM_COPY
+        owner_pw = security.owner_password or security.user_password
+        return doc.tobytes(
+            garbage=3,
+            deflate=True,
+            encryption=fitz.PDF_ENCRYPT_AES_256,
+            user_pw=security.user_password,
+            owner_pw=owner_pw,
+            permissions=permissoes,
+        )
+
+    return doc.tobytes(garbage=3, deflate=True)
+
+
+def finalizar_pdf_com_overlays_e_seguranca(
+    pdf_bytes: bytes,
+    overlays: list[OverlayItem] | None = None,
+    security: SecurityOptions | None = None,
+    preview: bool = False,
+) -> bytes:
+    """
+    Aplica overlays de imagem/assinatura e/ou criptografia AES-256 sobre um PDF já gerado
+    (ex.: saída do WeasyPrint em RF-02 ou fallback sem PDF base).
+    """
+    if not overlays and (preview or not security):
+        return pdf_bytes
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        if overlays:
+            _aplicar_overlays_doc(doc, overlays)
+        return _serializar_doc_com_seguranca(doc, preview=preview, security=security)
+    finally:
+        doc.close()
+
+
 def aplicar_patch_pdf_original(
     payload: ExportPdfRequest,
     pdf_bytes_override: bytes | None = None,
@@ -1088,9 +1214,15 @@ def aplicar_patch_pdf_original(
         modificados_ids: set[str] = set()
 
         for bloco in blocos_pagina:
+            if bloco.read_only:
+                conteudos_por_id[bloco.id] = bloco.original_markdown
+                continue
             novo_md = blocos_editados.get(bloco.id, bloco.original_markdown)
             conteudos_por_id[bloco.id] = novo_md
-            if _normalizar_comparacao(novo_md) != _normalizar_comparacao(bloco.original_markdown):
+            if (
+                _normalizar_comparacao(novo_md) != _normalizar_comparacao(bloco.original_markdown)
+                or _possui_tarja_lgpd(novo_md)
+            ):
                 modificados_ids.add(bloco.id)
 
         if not modificados_ids:
@@ -1106,11 +1238,14 @@ def aplicar_patch_pdf_original(
             md_parser=md_parser,
         )
 
-    if payload.preview:
-        saida = doc.tobytes(garbage=0, deflate=False)
-    else:
-        saida = doc.tobytes(garbage=3, deflate=True)
+    if payload.overlays:
+        _aplicar_overlays_doc(doc, payload.overlays)
 
+    saida = _serializar_doc_com_seguranca(
+        doc,
+        preview=payload.preview,
+        security=None if payload.preview else payload.security,
+    )
     doc.close()
     return saida
 
@@ -1130,7 +1265,8 @@ def gerar_pdf_de_markdown(
 
     md_parser = MarkdownIt("commonmark", {"breaks": True, "html": False}).enable("table")
     markdown_limpo = REGEX_MARCADOR_BLOCO.sub("", payload.markdown)
-    html_corpo = md_parser.render(markdown_limpo)
+    markdown_tarjado = _aplicar_tarjas_lgpd_em_markdown(markdown_limpo)
+    html_corpo = _substituir_placeholders_tarja_html(md_parser.render(markdown_tarjado))
 
     mapa_assets = {
         a.id: f"data:{a.mime_type};base64,{a.data_base64}" for a in payload.assets
@@ -1165,4 +1301,10 @@ def gerar_pdf_de_markdown(
 </body>
 </html>"""
 
-    return HTML(string=html_completo).write_pdf()
+    pdf_bytes = HTML(string=html_completo).write_pdf()
+    return finalizar_pdf_com_overlays_e_seguranca(
+        pdf_bytes=pdf_bytes,
+        overlays=payload.overlays,
+        security=None if payload.preview else payload.security,
+        preview=payload.preview,
+    )

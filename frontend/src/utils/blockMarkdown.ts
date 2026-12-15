@@ -7,6 +7,8 @@ export interface BlocoEditavel {
   id: string;
   page: number;
   conteudo: string;
+  blockType?: 'text' | 'table';
+  readOnly?: boolean;
 }
 
 const REGEX_MARCADOR = /<!--\s*block:([a-zA-Z0-9_-]+)\s*-->/g;
@@ -22,39 +24,45 @@ export function extrairBlocosLimpos(
 ): BlocoEditavel[] {
   const matches = Array.from(markdownComMarcadores.matchAll(REGEX_MARCADOR));
 
-  // Se o documento não possui marcadores (modo mock ou registro legado), retorna bloco único limpo
+  // Se o documento não possui marcadores (modo Markdown nativo, mock ou legado), retorna bloco único
   if (matches.length === 0) {
     return [
       {
         id: 'livre',
         page: 1,
         conteudo: markdownComMarcadores.trim(),
+        blockType: 'text',
+        readOnly: false,
       },
     ];
   }
 
-  const mapaPagina = new Map<string, number>();
+  const mapaBloco = new Map<string, BlocoLayout>();
   for (const b of blocks ?? []) {
-    mapaPagina.set(b.id, b.page);
+    mapaBloco.set(b.id, b);
   }
 
   return matches.map((match, idx) => {
     const id = match[1];
     const inicio = (match.index ?? 0) + match[0].length;
-    const fim = idx + 1 < matches.length ? (matches[idx + 1].index ?? markdownComMarcadores.length) : markdownComMarcadores.length;
+    const fim =
+      idx + 1 < matches.length
+        ? (matches[idx + 1].index ?? markdownComMarcadores.length)
+        : markdownComMarcadores.length;
 
     const trechoBruto = markdownComMarcadores.slice(inicio, fim);
-    // Remove marcadores de imagem da edição textual pois as imagens reais já estão no PDF
     const conteudoLimpo = trechoBruto.replace(REGEX_IMAGEM_ASSET, '').trim();
 
-    // Descobre o número da página pelo mapa de blocos ou pelo prefixo p{N}-b{M}
+    const meta = mapaBloco.get(id);
     const pageMatch = id.match(/^p(\d+)-/);
-    const page = mapaPagina.get(id) ?? (pageMatch ? Number(pageMatch[1]) : 1);
+    const page = meta?.page ?? (pageMatch ? Number(pageMatch[1]) : 1);
 
     return {
       id,
       page,
       conteudo: conteudoLimpo,
+      blockType: meta?.block_type ?? 'text',
+      readOnly: Boolean(meta?.read_only),
     };
   });
 }

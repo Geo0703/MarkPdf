@@ -1,4 +1,10 @@
-import type { AssetLocal, BlocoLayout, SecaoDocumento } from '../db/database';
+import type {
+  AssetLocal,
+  BlocoLayout,
+  OverlayItem,
+  SecaoDocumento,
+  TemaMarkdownPdf,
+} from '../db/database';
 
 /**
  * Contrato de resposta do endpoint POST /api/pdf/parse.
@@ -21,6 +27,45 @@ export interface ParsePdfResponse {
   }>;
 }
 
+/** Contrato de resposta do endpoint POST /api/pdf/to-markdown (RF-01). */
+export interface PdfToMarkdownResponse {
+  filename: string;
+  markdown: string;
+  page_count: number;
+  extraction_mode: 'native_text' | 'ocr' | 'hybrid';
+  stats: {
+    chars: number;
+    words: number;
+    estimated_tokens: number;
+  };
+  images: Array<{
+    id: string;
+    filename: string;
+    mime_type: string;
+    page: number;
+    data_base64: string;
+  }>;
+}
+
+/** Opções de criptografia AES-256 enviadas apenas no download final (RF-08). */
+export interface SecurityOptions {
+  user_password: string;
+  owner_password?: string;
+  allow_print: boolean;
+  allow_copy: boolean;
+}
+
+/** Contrato de resposta do endpoint POST /api/pdf/pages/transform (RF-05). */
+export interface PageTransformResponse {
+  filename: string;
+  page_count: number;
+  pdf_base64: string;
+  pdf_cache_key: string;
+  markdown: string;
+  sections: SecaoDocumento[];
+  blocks: BlocoLayout[];
+}
+
 const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 const USE_MOCK = (import.meta.env.VITE_USE_MOCK ?? 'true') === 'true';
 
@@ -28,10 +73,6 @@ const USE_MOCK = (import.meta.env.VITE_USE_MOCK ?? 'true') === 'true';
 const ATRASOS_RETRY_COLD_START_MS = [2500, 5000, 8000];
 const STATUS_TRANSITORIOS_COLD_START = new Set([502, 503, 504]);
 
-/**
- * Caches em memória para evitar re-codificar Base64 e re-calcular hash do mesmo PDF
- * a cada atualização em tempo real durante a sessão.
- */
 const cacheBase64PorBlob = new WeakMap<Blob, Promise<string>>();
 const cacheHashPorBlob = new WeakMap<Blob, Promise<string>>();
 const chavesJaEnviadasAoServidor = new Set<string>();
@@ -122,7 +163,7 @@ function blobParaBase64(blob: Blob): Promise<string> {
 }
 
 /** Calcula uma chave SHA-256 estável para o Blob (com fallback seguro fora de contexto HTTPS). */
-function calcularChaveCacheBlob(blob: Blob): Promise<string> {
+export function calcularChaveCacheBlob(blob: Blob): Promise<string> {
   const emCache = cacheHashPorBlob.get(blob);
   if (emCache) return emCache;
 
@@ -134,7 +175,6 @@ function calcularChaveCacheBlob(blob: Blob): Promise<string> {
         .map((b) => b.toString(16).padStart(2, '0'))
         .join('');
     }
-    // Fallback determinístico leve para ambientes HTTP locais sem WebCrypto
     const bytes = new Uint8Array(buffer);
     let hash = 2166136261;
     const passo = Math.max(1, Math.floor(bytes.length / 4096));
@@ -149,9 +189,7 @@ function calcularChaveCacheBlob(blob: Blob): Promise<string> {
   return promessa;
 }
 
-/**
- * Verifica se a API está pronta e dispara o warm-up do container em produção.
- */
+/** Verifica se a API está pronta e dispara o warm-up do container em produção. */
 export async function verificarSaudeApi(): Promise<boolean> {
   if (USE_MOCK) return true;
 
@@ -165,7 +203,6 @@ export async function verificarSaudeApi(): Promise<boolean> {
 
 /**
  * Envia um arquivo PDF para conversão em Markdown estruturado + mapa de blocos + imagens.
- * Inclui retry automático com feedback amigável para absorver cold start do Render Free.
  */
 export async function converterPdfParaMarkdown(
   arquivo: File,
@@ -173,7 +210,7 @@ export async function converterPdfParaMarkdown(
   onStatus?: (mensagem: string) => void
 ): Promise<ParsePdfResponse> {
   if (USE_MOCK) {
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await new Promise((resolve) => setTimeout(resolve, 400));
 
     return {
       filename: arquivo.name,
@@ -188,9 +225,7 @@ export async function converterPdfParaMarkdown(
         '',
         '- Documento convertido em **modo demonstração local**.',
       ].join('\n'),
-      sections: [
-        { id: 'sec-1', title: 'Objeto', level: 2, startLine: 3, endLine: 5 },
-      ],
+      sections: [{ id: 'sec-1', title: 'Objeto', level: 2, startLine: 3, endLine: 5 }],
       blocks: [],
       assets: [],
     };
@@ -203,10 +238,7 @@ export async function converterPdfParaMarkdown(
       formData.append('file', arquivo);
       formData.append('ocr_mode', ocrMode);
       formData.append('ocr_lang', 'por+eng');
-      return {
-        method: 'POST',
-        body: formData,
-      };
+      return { method: 'POST', body: formData };
     },
     onStatus
   );
@@ -220,11 +252,152 @@ export async function converterPdfParaMarkdown(
 }
 
 /**
- * Exporta o PDF aplicando Patching In-Place com Reflow Dinâmico diretamente no PDF original.
- * - Utiliza cache de sessão (`pdf_cache_key`) para evitar reenvio de MBs em Base64 a cada edição.
- * - Se o servidor retornar HTTP 410 (cache expirado/reiniciado), reenvia o Base64 automaticamente.
- * - Inclui retry automático para cold start do Render Free (`onStatus`).
- * - Quando `preview=true`, solicita serialização rápida sem recompactação pesada.
+ * Converte um PDF diretamente em Markdown limpo (RF-01) usando `POST /api/pdf/to-markdown`.
+ * Retorna objeto JSON com estatísticas (caracteres, palavras, tokens) e imagens opcionais.
+ */
+export async function converterPdfParaMarkdownAvancado(
+  arquivo: File | Blob,
+  filename: string,
+  opcoes: {
+    includePageBreaks?: boolean;
+    includeImages?: boolean;
+    ocrFallback?: boolean;
+  } = {},
+  onStatus?: (mensagem: string) => void
+): Promise<PdfToMarkdownResponse> {
+  if (USE_MOCK) {
+    const md = `# ${filename.replace(/\.pdf$/i, '')}\n\nConteúdo convertido em modo demonstração.\n`;
+    return {
+      filename: filename.replace(/\.pdf$/i, '') + '.md',
+      markdown: md,
+      page_count: 1,
+      extraction_mode: 'native_text',
+      stats: {
+        chars: md.length,
+        words: md.split(/\s+/).filter(Boolean).length,
+        estimated_tokens: Math.ceil(md.length / 4),
+      },
+      images: [],
+    };
+  }
+
+  const resposta = await fetchComRetryColdStart(
+    `${API_URL}/api/pdf/to-markdown`,
+    () => {
+      const formData = new FormData();
+      formData.append('file', arquivo, filename);
+      formData.append('filename', filename);
+      formData.append('include_page_breaks', String(Boolean(opcoes.includePageBreaks)));
+      formData.append('include_images', String(Boolean(opcoes.includeImages)));
+      formData.append('ocr_fallback', String(opcoes.ocrFallback ?? true));
+      formData.append('response_format', 'json');
+      return { method: 'POST', body: formData };
+    },
+    onStatus
+  );
+
+  if (!resposta.ok) {
+    const erro = await resposta.json().catch(() => ({ detail: 'Falha na conversão para .MD.' }));
+    throw new Error(erro.detail || 'Não foi possível converter o PDF para Markdown.');
+  }
+
+  return resposta.json();
+}
+
+/**
+ * Solicita download direto do pacote `.zip` (`.md` + `images/`) via `POST /api/pdf/to-markdown` (RF-01).
+ */
+export async function baixarZipMarkdownComImagens(
+  arquivo: File | Blob,
+  filename: string,
+  includePageBreaks = false,
+  onStatus?: (mensagem: string) => void
+): Promise<{ blob: Blob; downloadName: string }> {
+  const nomeZip = filename.replace(/\.pdf$/i, '') + '.zip';
+
+  const resposta = await fetchComRetryColdStart(
+    `${API_URL}/api/pdf/to-markdown`,
+    () => {
+      const formData = new FormData();
+      formData.append('file', arquivo, filename);
+      formData.append('filename', filename);
+      formData.append('include_page_breaks', String(includePageBreaks));
+      formData.append('include_images', 'true');
+      formData.append('ocr_fallback', 'true');
+      formData.append('response_format', 'zip');
+      return { method: 'POST', body: formData };
+    },
+    onStatus
+  );
+
+  if (!resposta.ok) {
+    const erro = await resposta.json().catch(() => ({ detail: 'Falha ao gerar pacote ZIP.' }));
+    throw new Error(erro.detail || 'Não foi possível gerar o pacote .ZIP.');
+  }
+
+  return { blob: await resposta.blob(), downloadName: nomeZip };
+}
+
+/**
+ * Converte Markdown GFM em PDF formatado com tema visual via `POST /api/markdown/to-pdf` (RF-02).
+ */
+export async function exportarMarkdownNativoParaPdf(opcoes: {
+  filename: string;
+  markdown: string;
+  theme: TemaMarkdownPdf;
+  pageSize: 'A4' | 'Letter';
+  marginMm?: number;
+  headerText?: string;
+  footerPageNumbers?: boolean;
+  preview?: boolean;
+  overlays?: OverlayItem[];
+  security?: SecurityOptions;
+  signal?: AbortSignal;
+  onStatus?: (mensagem: string) => void;
+}): Promise<{ blob: Blob; downloadName: string }> {
+  const nomeSaida = opcoes.filename.replace(/\.(md|pdf)$/i, '') + '.pdf';
+
+  if (USE_MOCK) {
+    const blobSimulado = new Blob([opcoes.markdown], { type: 'text/markdown;charset=utf-8' });
+    return { blob: blobSimulado, downloadName: nomeSaida };
+  }
+
+  const corpo = JSON.stringify({
+    filename: nomeSaida,
+    markdown: opcoes.markdown,
+    theme: opcoes.theme,
+    page_size: opcoes.pageSize,
+    margin_mm: opcoes.marginMm ?? 20,
+    header_text: opcoes.headerText || null,
+    footer_page_numbers: opcoes.footerPageNumbers ?? true,
+    preview: Boolean(opcoes.preview),
+    overlays: opcoes.overlays ?? [],
+    security: opcoes.preview ? null : opcoes.security ?? null,
+  });
+
+  const resposta = await fetchComRetryColdStart(
+    `${API_URL}/api/markdown/to-pdf`,
+    () => ({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: opcoes.signal,
+      body: corpo,
+    }),
+    opcoes.onStatus,
+    opcoes.signal
+  );
+
+  if (!resposta.ok) {
+    const erro = await resposta.json().catch(() => ({ detail: 'Erro ao gerar PDF.' }));
+    throw new Error(erro.detail || 'Não foi possível gerar o PDF a partir do Markdown.');
+  }
+
+  return { blob: await resposta.blob(), downloadName: nomeSaida };
+}
+
+/**
+ * Exporta o PDF aplicando Patching In-Place com Reflow Dinâmico, overlays (RF-06)
+ * e tarjas LGPD / criptografia AES-256 (RF-08).
  */
 export async function exportarMarkdownParaPdf(
   filename: string,
@@ -234,7 +407,9 @@ export async function exportarMarkdownParaPdf(
   blocks?: BlocoLayout[],
   signal?: AbortSignal,
   preview = false,
-  onStatus?: (mensagem: string) => void
+  onStatus?: (mensagem: string) => void,
+  overlays?: OverlayItem[],
+  security?: SecurityOptions
 ): Promise<{ blob: Blob; downloadName: string }> {
   const nomeSaida = filename.replace(/\.pdf$/i, '') + '-editado.pdf';
 
@@ -258,7 +433,6 @@ export async function exportarMarkdownParaPdf(
     const corpoJson = JSON.stringify({
       filename: nomeSaida,
       markdown,
-      // No modo Patching In-Place as imagens já estão no PDF original, evitando trafegar Base64 à toa
       assets: usaPatchOriginal
         ? []
         : assets.map((a) => ({
@@ -275,6 +449,8 @@ export async function exportarMarkdownParaPdf(
       pdf_cache_key: pdfCacheKey,
       preview,
       blocks: blocks ?? [],
+      overlays: overlays ?? [],
+      security: preview ? null : security ?? null,
     });
 
     return fetchComRetryColdStart(
@@ -293,7 +469,6 @@ export async function exportarMarkdownParaPdf(
   const jaEmCache = Boolean(pdfCacheKey && chavesJaEnviadasAoServidor.has(pdfCacheKey));
   let resposta = await enviarRequisicao(!jaEmCache);
 
-  // Se o servidor reiniciou e perdeu o cache em RAM (HTTP 410), reenvia o Base64 transparentemente
   if (resposta.status === 410 && pdfCacheKey) {
     chavesJaEnviadasAoServidor.delete(pdfCacheKey);
     resposta = await enviarRequisicao(true);
@@ -312,4 +487,64 @@ export async function exportarMarkdownParaPdf(
 
   const blob = await resposta.blob();
   return { blob, downloadName: nomeSaida };
+}
+
+/**
+ * Reordena, gira, exclui ou mescla páginas via `POST /api/pdf/pages/transform` (RF-05).
+ */
+export async function transformarPaginasPdf(opcoes: {
+  originalPdfBlob: Blob;
+  filename: string;
+  order: number[];
+  rotations: Record<number, number>;
+  mergeFiles?: File[];
+  blocks?: BlocoLayout[];
+  markdown?: string;
+  onStatus?: (mensagem: string) => void;
+}): Promise<PageTransformResponse> {
+  const resposta = await fetchComRetryColdStart(
+    `${API_URL}/api/pdf/pages/transform`,
+    () => {
+      const formData = new FormData();
+      formData.append('file', opcoes.originalPdfBlob, opcoes.filename);
+      formData.append('filename', opcoes.filename);
+      formData.append('order', JSON.stringify(opcoes.order));
+      formData.append('rotations', JSON.stringify(opcoes.rotations));
+      if (opcoes.blocks) {
+        formData.append('blocks', JSON.stringify(opcoes.blocks));
+      }
+      if (opcoes.markdown !== undefined) {
+        formData.append('markdown', opcoes.markdown);
+      }
+      for (const arquivoExtra of opcoes.mergeFiles ?? []) {
+        formData.append('merge_pdfs', arquivoExtra, arquivoExtra.name);
+      }
+      return { method: 'POST', body: formData };
+    },
+    opcoes.onStatus
+  );
+
+  if (!resposta.ok) {
+    const erro = await resposta.json().catch(() => ({ detail: 'Falha ao transformar páginas.' }));
+    throw new Error(erro.detail || 'Não foi possível reorganizar as páginas do PDF.');
+  }
+
+  const dados: PageTransformResponse = await resposta.json();
+  if (dados.pdf_cache_key) {
+    chavesJaEnviadasAoServidor.add(dados.pdf_cache_key);
+  }
+  return dados;
+}
+
+/**
+ * Solicita descarte imediato do PDF da memória RAM do servidor (`DELETE /api/pdf/cache/{key}`, RF-08).
+ */
+export async function limparCacheServidor(originalPdfBlob: Blob): Promise<void> {
+  if (USE_MOCK || originalPdfBlob.size === 0) return;
+
+  const chave = await calcularChaveCacheBlob(originalPdfBlob);
+  await fetch(`${API_URL}/api/pdf/cache/${encodeURIComponent(chave)}`, {
+    method: 'DELETE',
+  });
+  chavesJaEnviadasAoServidor.delete(chave);
 }

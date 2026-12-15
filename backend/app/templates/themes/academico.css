@@ -1,0 +1,116 @@
+/* Tema Acadêmico — RF-02 (Markdown → PDF) */
+/* Tipografia serifada formal, espaçamento de leitura científica e tabelas acadêmicas */
+
+body {
+  font-family: "DejaVu Serif", "Liberation Serif", Georgia, serif;
+  font-size: 11pt;
+  line-height: 1.72;
+  color: #111827;
+}
+
+h1, h2, h3, h4 {
+  color: #111827;
+  font-weight: 700;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+h1 {
+  font-size: 18pt;
+  text-align: center;
+  margin: 0 0 16pt;
+  letter-spacing: 0.01em;
+}
+
+h2 {
+  font-size: 13pt;
+  margin: 18pt 0 7pt;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+h3 {
+  font-size: 11.5pt;
+  font-style: italic;
+  margin: 13pt 0 5pt;
+}
+
+p {
+  margin: 0 0 9pt;
+  text-align: justify;
+  text-indent: 14pt;
+}
+
+h1 + p, h2 + p, h3 + p, blockquote p, li p {
+  text-indent: 0;
+}
+
+ul, ol {
+  margin: 0 0 10pt;
+  padding-left: 20pt;
+}
+
+li {
+  margin-bottom: 3pt;
+}
+
+blockquote {
+  margin: 12pt 18pt;
+  padding: 6pt 12pt;
+  border-left: 2px solid #4b5563;
+  font-size: 10pt;
+  line-height: 1.5;
+  color: #374151;
+  break-inside: avoid;
+}
+
+pre, code {
+  font-family: "DejaVu Sans Mono", monospace;
+  font-size: 9pt;
+}
+
+code {
+  background-color: #f3f4f6;
+  padding: 1pt 3pt;
+}
+
+pre {
+  background-color: #f9fafb;
+  border: 1px solid #d1d5db;
+  padding: 8pt 10pt;
+  break-inside: avoid;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 14pt 0;
+  font-size: 9.5pt;
+  break-inside: avoid;
+}
+
+th, td {
+  padding: 5.5pt 8pt;
+  text-align: left;
+  border-bottom: 1px solid #d1d5db;
+}
+
+thead tr {
+  border-top: 2px solid #111827;
+  border-bottom: 1.5px solid #111827;
+}
+
+th {
+  font-weight: 700;
+  background-color: transparent;
+}
+
+tbody tr:last-child td {
+  border-bottom: 2px solid #111827;
+}
+
+hr {
+  border: none;
+  border-top: 1px solid #9ca3af;
+  margin: 16pt 0;
+}
