@@ -1,10 +1,10 @@
-import { useEffect, useRef } from "react";
-import { Copy } from "lucide-react";
+import { useEffect, useRef } from 'react';
+import { Copy, EyeOff, Lock, Table2 } from 'lucide-react';
 import {
   gerarMarkdownLimpoParaCopia,
   type BlocoEditavel,
-} from "../../utils/blockMarkdown";
-import "./MarkdownEditor.css";
+} from '../../utils/blockMarkdown';
+import './MarkdownEditor.css';
 
 interface MarkdownEditorProps {
   /** Lista de blocos limpos (sem comentários HTML <!-- block:... -->) */
@@ -14,46 +14,94 @@ interface MarkdownEditorProps {
 }
 
 /**
- * Textarea que ajusta automaticamente sua altura conforme o texto do bloco,
- * eliminando barras de rolagem duplicadas dentro do editor.
+ * Bloco editável com textarea autoajustável e ação rápida de tarja definitiva LGPD (`||...||`).
  */
-function AutoResizeTextarea({
-  valor,
-  onChange,
+function BlocoTextarea({
+  bloco,
+  onAlterar,
 }: {
-  valor: string;
-  onChange: (novoTexto: string) => void;
+  bloco: BlocoEditavel;
+  onAlterar: (novoTexto: string) => void;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.style.height = "auto";
+    el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
-  }, [valor]);
+  }, [bloco.conteudo]);
+
+  /** Envolve o trecho selecionado (ou o bloco inteiro) com sintaxe de tarja LGPD `||...||` (RF-08) */
+  const handleAplicarTarjaLgpd = () => {
+    if (bloco.readOnly) return;
+    const el = ref.current;
+    if (!el) return;
+
+    const inicio = el.selectionStart ?? 0;
+    const fim = el.selectionEnd ?? 0;
+
+    if (fim > inicio) {
+      const antes = bloco.conteudo.slice(0, inicio);
+      const selecionado = bloco.conteudo.slice(inicio, fim);
+      const depois = bloco.conteudo.slice(fim);
+      onAlterar(`${antes}||${selecionado}||${depois}`);
+    } else if (bloco.conteudo.trim()) {
+      onAlterar(`||${bloco.conteudo.trim()}||`);
+    }
+  };
 
   return (
-    <textarea
-      ref={ref}
-      rows={1}
-      className="md-editor__textarea"
-      value={valor}
-      onChange={(e) => onChange(e.target.value)}
-      spellCheck={false}
-      placeholder="Edite o texto deste bloco..."
-    />
+    <div className={`md-editor__bloco ${bloco.readOnly ? 'md-editor__bloco--readonly' : ''}`}>
+      <div className="md-editor__bloco-topo">
+        <div className="md-editor__bloco-badges">
+          {bloco.blockType === 'table' && (
+            <span className="md-editor__badge">
+              <Table2 size={11} />
+              <span>Tabela GFM</span>
+            </span>
+          )}
+          {bloco.readOnly && (
+            <span className="md-editor__badge md-editor__badge--readonly">
+              <Lock size={11} />
+              <span>Somente leitura (layout preservado)</span>
+            </span>
+          )}
+        </div>
+
+        {!bloco.readOnly && (
+          <button
+            type="button"
+            className="md-editor__tarja-btn"
+            onClick={handleAplicarTarjaLgpd}
+            title="Ocultar trecho selecionado ou bloco com tarja definitiva LGPD (||...||)"
+          >
+            <EyeOff size={12} />
+            <span>Ocultar dado (LGPD)</span>
+          </button>
+        )}
+      </div>
+
+      <textarea
+        ref={ref}
+        rows={1}
+        readOnly={bloco.readOnly}
+        className="md-editor__textarea"
+        value={bloco.conteudo}
+        onChange={(e) => onAlterar(e.target.value)}
+        spellCheck={false}
+        placeholder="Edite o texto deste bloco..."
+      />
+    </div>
   );
 }
 
 /**
  * Editor Markdown limpo por blocos (sem expor marcações <!-- block:... -->).
- * Organiza os parágrafos por página para edição direta e segura.
+ * Suporta edição de tabelas GFM, proteção read-only para tabelas complexas (RF-06)
+ * e marcação de tarja definitiva LGPD `||...||` (RF-08).
  */
-export function MarkdownEditor({
-  blocos,
-  onAlterarBloco,
-}: MarkdownEditorProps) {
+export function MarkdownEditor({ blocos, onAlterarBloco }: MarkdownEditorProps) {
   const copiarLimpo = () => {
     navigator.clipboard?.writeText(gerarMarkdownLimpoParaCopia(blocos));
   };
@@ -65,7 +113,9 @@ export function MarkdownEditor({
       <div className="md-editor__cabecalho">
         <span className="md-editor__titulo">.MD — Editor</span>
         <div className="md-editor__acoes">
-          <span className="md-editor__dica-topo">Edite qualquer bloco</span>
+          <span className="md-editor__dica-topo">
+            Selecione texto e clique em Ocultar (LGPD) para tarjar
+          </span>
           <button
             type="button"
             className="md-editor__acao"
@@ -86,17 +136,13 @@ export function MarkdownEditor({
           return (
             <div key={bloco.id}>
               {mostrarCabecalhoPagina && (
-                <div className="md-editor__divisor-pagina">
-                  Página {bloco.page}
-                </div>
+                <div className="md-editor__divisor-pagina">Página {bloco.page}</div>
               )}
 
-              <div className="md-editor__bloco">
-                <AutoResizeTextarea
-                  valor={bloco.conteudo}
-                  onChange={(novoTexto) => onAlterarBloco(bloco.id, novoTexto)}
-                />
-              </div>
+              <BlocoTextarea
+                bloco={bloco}
+                onAlterar={(novoTexto) => onAlterarBloco(bloco.id, novoTexto)}
+              />
             </div>
           );
         })}
