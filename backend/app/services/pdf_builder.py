@@ -41,6 +41,22 @@ class MarcadorVetorial:
     cor: tuple[float, float, float]
 
 
+@dataclass
+class CaixaDestaque:
+    """Representa uma caixa sombreada / callout card que envolve um ou mais blocos de texto."""
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    cor_fundo: tuple[float, float, float]
+    borda_esq_x0: float | None = None
+    borda_esq_x1: float | None = None
+    cor_borda_esq: tuple[float, float, float] | None = None
+    indices_blocos: list[int] | None = None
+    pad_top: float = 8.0
+    pad_bottom: float = 8.0
+
+
 def _extrair_blocos_editados(markdown: str) -> dict[str, str]:
     """
     Lê o Markdown editado e devolve um dicionário `{block_id: conteudo_atual}`.
@@ -325,6 +341,118 @@ def _mapear_marcadores_por_bloco(
     return mapa
 
 
+def _extrair_caixas_destaque(pagina: fitz.Page) -> list[CaixaDestaque]:
+    """
+    Detecta caixas sombreadas / cards de destaque (`page.get_drawings()`, retângulos
+    preenchidos não-brancos com largura >= 35% da página e altura entre 24pt e 55% da
+    página) e associa eventuais barras verticais de acento na borda esquerda.
+    """
+    largura_pagina = float(pagina.rect.width)
+    altura_pagina = float(pagina.rect.height)
+    desenhos = []
+    try:
+        desenhos = pagina.get_drawings()
+    except Exception:
+        return []
+
+    caixas: list[CaixaDestaque] = []
+    barras_verticais: list[tuple[fitz.Rect, tuple[float, float, float]]] = []
+
+    for desenho in desenhos:
+        rect_raw = desenho.get("rect")
+        if rect_raw is None:
+            continue
+        rect = fitz.Rect(rect_raw)
+        cor_fill = desenho.get("fill")
+        cor_stroke = desenho.get("color")
+
+        if cor_fill and len(cor_fill) >= 3:
+            cor = (float(cor_fill[0]), float(cor_fill[1]), float(cor_fill[2]))
+            eh_branco = min(cor) >= 0.985
+            if (
+                not eh_branco
+                and rect.width >= largura_pagina * 0.35
+                and 24.0 <= rect.height <= altura_pagina * 0.55
+            ):
+                caixas.append(
+                    CaixaDestaque(
+                        x0=float(rect.x0),
+                        y0=float(rect.y0),
+                        x1=float(rect.x1),
+                        y1=float(rect.y1),
+                        cor_fundo=cor,
+                    )
+                )
+                continue
+
+        cor_barra = cor_fill or cor_stroke
+        if (
+            cor_barra
+            and len(cor_barra) >= 3
+            and rect.width <= 10.0
+            and 20.0 <= rect.height <= altura_pagina * 0.55
+        ):
+            cor_b = (float(cor_barra[0]), float(cor_barra[1]), float(cor_barra[2]))
+            if min(cor_b) < 0.96:
+                barras_verticais.append((rect, cor_b))
+
+    # Associa barra vertical de acento à esquerda de cada caixa sombreada (ex.: callout cards)
+    for caixa in caixas:
+        altura_caixa = caixa.y1 - caixa.y0
+        for rect_b, cor_b in barras_verticais:
+            perto_esq = (caixa.x0 - 8.0) <= rect_b.x0 <= (caixa.x0 + 8.0)
+            mesma_faixa_y = (
+                abs(rect_b.y0 - caixa.y0) <= 6.0
+                and rect_b.height >= altura_caixa * 0.75
+            )
+            if perto_esq and mesma_faixa_y:
+                caixa.borda_esq_x0 = float(rect_b.x0)
+                caixa.borda_esq_x1 = max(float(rect_b.x1), float(rect_b.x0) + 2.5)
+                caixa.cor_borda_esq = cor_b
+                break
+
+    caixas.sort(key=lambda c: c.y0)
+    return caixas
+
+
+def _mapear_caixas_por_bloco(
+    blocos_pagina: list[BlocoLayout],
+    caixas: list[CaixaDestaque],
+) -> tuple[dict[int, CaixaDestaque], list[CaixaDestaque]]:
+    """
+    Associa cada caixa sombreada aos blocos de texto contidos em seu interior,
+    calculando os paddings superior e inferior originais.
+    """
+    bloco_para_caixa: dict[int, CaixaDestaque] = {}
+    caixas_validas: list[CaixaDestaque] = []
+
+    for caixa in caixas:
+        internos: list[int] = []
+        for idx, bloco in enumerate(blocos_pagina):
+            if idx in bloco_para_caixa:
+                continue
+            bx0, by0, bx1, by1 = [float(v) for v in bloco.bbox[:4]]
+            if (
+                bx0 >= caixa.x0 - 4.0
+                and bx1 <= caixa.x1 + 8.0
+                and by0 >= caixa.y0 - 4.0
+                and by1 <= caixa.y1 + 4.0
+            ):
+                internos.append(idx)
+
+        if internos:
+            caixa.indices_blocos = internos
+            primeiro_y0 = min(float(blocos_pagina[i].bbox[1]) for i in internos)
+            ultimo_y1 = max(float(blocos_pagina[i].bbox[3]) for i in internos)
+            caixa.pad_top = max(4.0, primeiro_y0 - caixa.y0)
+            caixa.pad_bottom = max(4.0, caixa.y1 - ultimo_y1)
+            caixas_validas.append(caixa)
+            for i in internos:
+                bloco_para_caixa[i] = caixa
+
+    return bloco_para_caixa, caixas_validas
+
+
 def _eh_continuacao_paragrafo(
     bloco_atual: BlocoLayout,
     proximo_bloco: BlocoLayout,
@@ -554,23 +682,38 @@ def _processar_pagina_com_reflow_cirurgico(
     divisorias_por_bloco = _mapear_divisorias_por_bloco(blocos_pagina, linhas_divisorias)
     marcadores_vetoriais = _extrair_marcadores_vetoriais(pagina_origem)
     marcadores_por_bloco = _mapear_marcadores_por_bloco(blocos_pagina, marcadores_vetoriais)
+    caixas_destaque = _extrair_caixas_destaque(pagina_origem)
+    caixa_por_bloco, _ = _mapear_caixas_por_bloco(blocos_pagina, caixas_destaque)
 
-    # Passo 1 (Simulação): identifica blocos afetados, divisórias e marcadores que precisam mover
+    # Passo 1 (Simulação): identifica blocos afetados, divisórias, marcadores e caixas sombreadas
     indices_afetados: list[int] = []
     posicoes_y_iniciais: dict[int, float] = {}
     divisorias_a_mover: dict[int, tuple[LinhaDivisoria, float]] = {}
     marcadores_a_mover: dict[int, tuple[MarcadorVetorial, float]] = {}
+    caixas_a_mover: dict[int, CaixaDestaque] = {}
+    caixas_acionadas: set[int] = set()
     cursor_colisao_y = 0.0
     estourou_pagina = False
 
     for idx, bloco in enumerate(blocos_pagina):
         y0_orig = float(bloco.bbox[1])
         y1_orig = float(bloco.bbox[3])
+        caixa_atual = caixa_por_bloco.get(idx)
+        caixa_tem_modificado = bool(
+            caixa_atual
+            and caixa_atual.indices_blocos
+            and any(blocos_pagina[i].id in modificados_ids for i in caixa_atual.indices_blocos)
+        )
         eh_modificado = bloco.id in modificados_ids
         eh_empurrado = estourou_pagina or (cursor_colisao_y > 0.0 and y0_orig < cursor_colisao_y)
+        eh_da_caixa_ativa = bool(caixa_atual and id(caixa_atual) in caixas_acionadas)
 
-        if not eh_modificado and not eh_empurrado:
+        if not eh_modificado and not eh_empurrado and not caixa_tem_modificado and not eh_da_caixa_ativa:
             continue
+
+        if caixa_atual and caixa_atual.indices_blocos:
+            caixas_acionadas.add(id(caixa_atual))
+            caixas_a_mover[caixa_atual.indices_blocos[0]] = caixa_atual
 
         indices_afetados.append(idx)
         y0_novo = y0_orig if not eh_empurrado else max(y0_orig, cursor_colisao_y)
@@ -625,7 +768,12 @@ def _processar_pagina_com_reflow_cirurgico(
                 if idx in marcadores_por_bloco:
                     marcadores_a_mover[idx] = marcadores_por_bloco[idx]
             else:
-                cursor_colisao_y = y1_novo + GAP_MINIMO_COLISAO
+                extra_fundo_caixa = (
+                    caixa_atual.pad_bottom
+                    if (caixa_atual and caixa_atual.indices_blocos and idx == caixa_atual.indices_blocos[-1])
+                    else 0.0
+                )
+                cursor_colisao_y = y1_novo + extra_fundo_caixa + GAP_MINIMO_COLISAO
         else:
             if idx in marcadores_por_bloco:
                 marcadores_a_mover[idx] = marcadores_por_bloco[idx]
@@ -646,9 +794,18 @@ def _processar_pagina_com_reflow_cirurgico(
         graphics=fitz.PDF_REDACT_LINE_ART_NONE,
     )
 
-    # Passo 2b (Redaction vetorial cirúrgica): remove somente divisórias e marcadores de lista
-    # vinculados a blocos deslocados/removidos, sem apagar nenhum texto nem imagem.
-    if divisorias_a_mover or marcadores_a_mover:
+    # Passo 2b (Redaction vetorial cirúrgica): remove somente divisórias, marcadores de lista
+    # e caixas sombreadas vinculadas a blocos deslocados/expandidos, sem apagar texto nem imagem.
+    if divisorias_a_mover or marcadores_a_mover or caixas_a_mover:
+        for caixa in caixas_a_mover.values():
+            x0_red = min(caixa.x0, caixa.borda_esq_x0) if caixa.borda_esq_x0 is not None else caixa.x0
+            rect_caixa = fitz.Rect(
+                max(0.0, x0_red - 2.0),
+                max(0.0, caixa.y0 - 2.0),
+                min(largura_pagina, caixa.x1 + 2.0),
+                min(altura_pagina, caixa.y1 + 2.0),
+            )
+            pagina_origem.add_redact_annot(rect_caixa, fill=False)
         for linha_div, _ in divisorias_a_mover.values():
             rect_linha = fitz.Rect(
                 max(0.0, linha_div.x0 - 2.0),
@@ -702,6 +859,58 @@ def _processar_pagina_com_reflow_cirurgico(
                 bloco_ant = blocos_pagina[indices_afetados[ordem_idx - 1]]
                 gap_orig = float(bloco.bbox[1]) - float(bloco_ant.bbox[3])
                 cursor_y += min(max(4.0, gap_orig), 22.0)
+
+        # Se este bloco abre uma caixa sombreada movida/expandida, desenha o fundo e a borda
+        # esquerda redimensionados ANTES de inserir o texto (overlay=True sobre o fundo da página).
+        caixa_iniciada = caixas_a_mover.get(idx)
+        if caixa_iniciada and caixa_iniciada.indices_blocos:
+            altura_interna_est = 0.0
+            for pos_c, idx_c in enumerate(caixa_iniciada.indices_blocos):
+                bloco_c = blocos_pagina[idx_c]
+                txt_c = conteudos_por_id[bloco_c.id].strip()
+                if not txt_c:
+                    continue
+                x0_c, x1_c = _largura_segura_bloco(bloco_c, largura_pagina, blocos_pagina)
+                alt_c = _medir_altura_html(
+                    _renderizar_markdown_bloco(md_parser, txt_c),
+                    _montar_css_bloco(bloco_c),
+                    x1_c - x0_c,
+                    bloco_c.font_size,
+                )
+                altura_interna_est += alt_c
+                if pos_c + 1 < len(caixa_iniciada.indices_blocos):
+                    altura_interna_est += GAP_MINIMO_COLISAO
+
+            if altura_interna_est > 0.0:
+                y_box_top = max(0.0, cursor_y - caixa_iniciada.pad_top)
+                y_box_bottom = min(
+                    limite_inferior,
+                    cursor_y + altura_interna_est + caixa_iniciada.pad_bottom,
+                )
+                if y_box_bottom > y_box_top + 8.0:
+                    pagina_atual.draw_rect(
+                        fitz.Rect(caixa_iniciada.x0, y_box_top, caixa_iniciada.x1, y_box_bottom),
+                        color=None,
+                        fill=caixa_iniciada.cor_fundo,
+                        radius=0.05,
+                        overlay=True,
+                    )
+                    if (
+                        caixa_iniciada.borda_esq_x0 is not None
+                        and caixa_iniciada.borda_esq_x1 is not None
+                        and caixa_iniciada.cor_borda_esq is not None
+                    ):
+                        pagina_atual.draw_rect(
+                            fitz.Rect(
+                                caixa_iniciada.borda_esq_x0,
+                                y_box_top,
+                                caixa_iniciada.borda_esq_x1,
+                                y_box_bottom,
+                            ),
+                            color=None,
+                            fill=caixa_iniciada.cor_borda_esq,
+                            overlay=True,
+                        )
 
         marcador_desenhado = False
 
@@ -823,6 +1032,15 @@ def _processar_pagina_com_reflow_cirurgico(
                 width=linha_div.espessura,
             )
             cursor_y = y_linha_nova + linha_div.espessura + 2.0
+
+        caixa_bloco_atual = caixa_por_bloco.get(idx)
+        if (
+            caixa_bloco_atual
+            and caixa_bloco_atual.indices_blocos
+            and idx == caixa_bloco_atual.indices_blocos[-1]
+            and caixa_bloco_atual.indices_blocos[0] in caixas_a_mover
+        ):
+            cursor_y += caixa_bloco_atual.pad_bottom
 
         cursor_y += GAP_MINIMO_COLISAO
 
