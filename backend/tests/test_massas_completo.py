@@ -239,7 +239,7 @@ def test_massa04_duas_colunas_protege_sentinela_e_preserva_estilos() -> None:
     doc_final = fitz.open(stream=pdf_editado, filetype="pdf")
     texto_final = unicodedata.normalize("NFKC", doc_final[0].get_text("text"))
     assert "Coluna Direita Sentinela Intacta" in texto_final
-    assert "quebra confinada na coluna" in texto_final
+    assert "quebra confinada na coluna" in " ".join(texto_final.split())
     doc_final.close()
 
 
