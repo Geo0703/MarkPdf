@@ -15,7 +15,7 @@ from app.services.ocr_service import executar_ocr_pagina
 LIMIAR_TEXTO_NATIVO = 20
 
 # Padrões de listas (bullets, letras e numeradas 1., 2., 3.)
-REGEX_BULLET = re.compile(r"^(?:[•◦▪▫–—\-]|o\s+)\s*(.+)$")
+REGEX_BULLET = re.compile(r"^(?:[•◦▪▫]\s*|[–—\-]\s+)(.+)$")
 REGEX_LISTA_NUMERADA = re.compile(r"^\d+\.\s+.+$")
 REGEX_LISTA_LETRADA = re.compile(r"^[a-z]\)\s+.+$")
 REGEX_SUBSECAO_NUMERADA = re.compile(r"^\d+\.\d+\.?\s+.+$")
@@ -375,7 +375,7 @@ def _converter_bloco_texto(
         if REGEX_BULLET.match(sem_md):
             _fechar_item()
             corpo_item = re.sub(
-                r"^(?:\*{1,3})?(?:[•◦▪▫–—\-]|o\s+)\s*(?:\*{1,3})?", "", texto_md
+                r"^(?:\*{1,3})?(?:[•◦▪▫]\s*|[–—\-]\s+)(?:\*{1,3})?", "", texto_md
             ).strip()
             acumulador = f"- {corpo_item}"
             bboxes_item = [bbox_linha]
