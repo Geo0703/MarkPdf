@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.schemas.pdf_schemas import BlocoLayout, ExportPdfRequest
 from app.services.pdf_builder import (
+    _extrair_linhas_divisorias_horizontais,
     _medir_altura_html,
     _montar_css_bloco,
     aplicar_patch_pdf_original,
@@ -171,6 +172,43 @@ def test_reflow_absorve_folga_sem_mover_secao_distante() -> None:
     assert len(doc_final) == 1
     ocorrencia_nova = doc_final[0].search_for("Secao distante que nao deve se mover.")[0]
     assert abs(ocorrencia_nova.y0 - ocorrencia_orig.y0) < 1.0
+    doc_final.close()
+
+
+def test_linha_divisoria_horizontal_acompanha_titulo_deslocado() -> None:
+    """
+    Valida que uma linha divisória horizontal desenhada logo abaixo de um título é
+    apagada na posição antiga e redesenhada acompanhando o título quando ele desce no reflow.
+    """
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_text((72, 90), "Paragrafo acima do titulo", fontsize=11)
+    p1.insert_text((72, 135), "Secao com linha divisoria", fontsize=14)
+    p1.draw_line(fitz.Point(72, 143), fitz.Point(520, 143), color=(0.1, 0.2, 0.4), width=1.2)
+    p1.insert_text((72, 170), "Texto abaixo da divisoria", fontsize=11)
+    pdf_original = doc.tobytes()
+    doc.close()
+
+    parsed = processar_pdf(pdf_original, "divisoria.pdf")
+    paragrafo_longo = "\n".join(f"Linha adicional {i} empurrando o titulo e a divisoria." for i in range(1, 6))
+    markdown_editado = parsed.markdown.replace("Paragrafo acima do titulo", paragrafo_longo)
+
+    pdf_editado = aplicar_patch_pdf_original(
+        ExportPdfRequest(
+            filename="divisoria-editado.pdf",
+            markdown=markdown_editado,
+            original_pdf_base64=base64.b64encode(pdf_original).decode("ascii"),
+            blocks=parsed.blocks,
+        )
+    )
+
+    doc_final = fitz.open(stream=pdf_editado, filetype="pdf")
+    pos_titulo = doc_final[0].search_for("Secao com linha divisoria")[0]
+    linhas_finais = _extrair_linhas_divisorias_horizontais(doc_final[0])
+    assert linhas_finais, "A linha divisoria deveria ser redesenhada abaixo do titulo."
+    # A linha não deve mais ficar presa em y=143 e deve acompanhar o novo y1 do título
+    assert all(linha.y0 > 155.0 for linha in linhas_finais)
+    assert any(linha.y0 >= pos_titulo.y1 - 2.0 for linha in linhas_finais)
     doc_final.close()
 
 
